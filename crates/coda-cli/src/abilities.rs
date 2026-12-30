@@ -7,17 +7,33 @@ use std::process::ExitCode;
 use coda_abilities::{AbilityHandler, InputKind, all};
 
 use crate::cli::AbilitiesCommand;
-use crate::context::Io;
+use crate::context::{Context, Io};
 use crate::error::CliError;
 
 /// Runs one `coda abilities` subcommand.
 ///
 /// # Errors
-/// Returns [`CliError::Output`] when output cannot be written.
-pub fn run(io: &mut Io<'_>, command: &AbilitiesCommand) -> Result<ExitCode, CliError> {
+/// Returns an error when configuration, trust or output cannot be accessed.
+pub fn run(
+    ctx: &Context,
+    io: &mut Io<'_>,
+    command: &AbilitiesCommand,
+) -> Result<ExitCode, CliError> {
     match command {
-        AbilitiesCommand::List => list(io).map(|()| ExitCode::SUCCESS),
+        AbilitiesCommand::List => list(io)?,
+        AbilitiesCommand::Status => {
+            let catalog = crate::agents::catalog_at(ctx, &ctx.cwd)?;
+            for ability in all() {
+                writeln!(
+                    io.out,
+                    "{}: {}",
+                    ability.name(),
+                    catalog.ability_status(ability)
+                )?;
+            }
+        }
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn list(io: &mut Io<'_>) -> Result<(), CliError> {

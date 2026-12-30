@@ -29,6 +29,64 @@ fn repo() -> tempfile::TempDir {
 }
 
 #[tokio::test]
+async fn ability_status_reports_a_user_override_and_a_disabled_ability() {
+    // Arrange
+    let dir = repo();
+    write(
+        dir.path(),
+        "agents/reviewer.md",
+        &GOOD_AGENT.replace("scout", "reviewer"),
+    );
+    write(
+        dir.path(),
+        "config.toml",
+        "[defaults.capabilities]\nsearch = false\n",
+    );
+    let ctx = context(dir.path());
+
+    // Act
+    let outcome = cli(&ctx, &["coda", "abilities", "status"], "").await;
+
+    // Assert
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.err);
+    assert!(outcome.out.contains("review: agent reviewer (user)"));
+    assert!(outcome.out.contains("search: disabled in config.toml"));
+}
+
+#[tokio::test]
+async fn ability_status_tracks_project_trust_for_a_reviewer_override() {
+    // Arrange
+    let dir = repo();
+    write(
+        dir.path(),
+        ".coda/agents/reviewer.md",
+        &GOOD_AGENT.replace("scout", "reviewer"),
+    );
+    let ctx = context(dir.path());
+    let status = ["coda", "abilities", "status"];
+
+    // Act
+    let pending = cli(&ctx, &status, "").await;
+    let trust = cli(&ctx, &["coda", "agents", "trust"], "").await;
+    let active = cli(&ctx, &status, "").await;
+
+    // Assert
+    assert_eq!(trust.code, ExitCode::SUCCESS, "{}", trust.err);
+    assert!(
+        pending
+            .out
+            .contains("review: agent reviewer (built-in), project override pending trust")
+    );
+    assert!(
+        active
+            .out
+            .contains("review: agent reviewer (trusted project)"),
+        "{}",
+        active.out
+    );
+}
+
+#[tokio::test]
 async fn lint_passes_on_good_files() {
     // Arrange
     let dir = repo();

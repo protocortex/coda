@@ -223,6 +223,7 @@ impl Snapshot {
 /// Every usable definition, by name, plus what was held back or skipped.
 #[derive(Debug, Default)]
 pub struct Catalog {
+    capabilities: BTreeMap<String, bool>,
     agents: BTreeMap<String, Entry<AgentDef>>,
     skills: BTreeMap<String, Entry<SkillDef>>,
     commands: BTreeMap<String, Entry<CommandDef>>,
@@ -313,6 +314,7 @@ impl Catalog {
     /// definitions keep their normal precedence and trust behavior.
     #[must_use]
     pub fn with_defaults(mut self, defaults: &coda_config::config::Defaults) -> Self {
+        self.capabilities.clone_from(&defaults.capabilities);
         let enabled = |kind: Kind, name: &str, group: bool| {
             let definition_kind = match kind {
                 Kind::Agent => DefinitionKind::Agent,
@@ -335,6 +337,53 @@ impl Catalog {
             entry.source != Source::Builtin || enabled(Kind::Command, name, defaults.commands)
         });
         self
+    }
+
+    /// Reports the configured handler and any pending project override.
+    #[must_use]
+    pub fn ability_status(&self, ability: &coda_abilities::AbilityDefinition) -> String {
+        use coda_abilities::AbilityHandler;
+
+        if self.capabilities.get(ability.name()) == Some(&false) {
+            return "disabled in config.toml".to_owned();
+        }
+        let (kind, name, source) = match ability.handler() {
+            AbilityHandler::PlanMode => return "plan mode (built-in)".to_owned(),
+            AbilityHandler::ImplementFromPlan => {
+                return "implement from plan (built-in)".to_owned();
+            }
+            AbilityHandler::Agent(name) => (
+                Kind::Agent,
+                name,
+                self.agent(name).map(|entry| entry.source),
+            ),
+            AbilityHandler::Command(name) => (
+                Kind::Command,
+                name,
+                self.command(name).map(|entry| entry.source),
+            ),
+        };
+        let pending = self
+            .pending
+            .iter()
+            .any(|file| file.kind == kind && file.name() == Some(name));
+        let handler = format!("{} {name}", kind.as_str());
+        match source {
+            Some(source) => {
+                let origin = match source {
+                    Source::Project => "trusted project",
+                    other => other.as_str(),
+                };
+                let suffix = if pending {
+                    ", project override pending trust"
+                } else {
+                    ""
+                };
+                format!("{handler} ({origin}){suffix}")
+            }
+            None if pending => format!("{handler} (project pending trust)"),
+            None => format!("{handler} (unavailable)"),
+        }
     }
 
     fn load_with(user_dir: &Path, project_root: Option<&Path>, admit: Admit<'_>) -> Self {

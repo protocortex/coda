@@ -154,6 +154,26 @@ fn a_user_command_file_runs_as_a_slash_command_and_sends_its_expanded_prompt() {
 }
 
 #[test]
+fn help_shows_the_active_audit_command_while_a_project_override_waits() {
+    // Arrange
+    let f = files();
+    f.project_command(
+        "audit",
+        "+++\nname = \"audit\"\ndescription = \"Audit.\"\n+++\nAudit.\n",
+    );
+    let commands = f.untrusted();
+
+    // Act
+    let help = commands.help_lines().join("\n");
+
+    // Assert
+    assert!(
+        help.contains("audit: command audit (built-in), project override pending trust"),
+        "{help}"
+    );
+}
+
+#[test]
 fn a_pending_project_audit_command_leaves_the_built_in_prompt_active() {
     // Arrange
     let f = files();

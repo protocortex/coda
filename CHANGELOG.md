@@ -8,6 +8,8 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Added
 
+- `coda abilities status` and TUI `/help` show configured ability handlers, their sources, disabled abilities and pending project overrides.
+
 - A prioritized product roadmap in `docs/roadmap.md` groups work by feature, current status and exit checks. Priorities describe sequence, not release dates.
 - `coda abilities list` shows the six built-in abilities without connecting to the daemon. The TUI resolves ability policy and handlers through the shared catalog, including the audit command in plan mode.
 - Configure `[defaults]` to turn off bundled groups or selectively enable abilities such as planning, implementation, review and audit, and replace the system prompt. Define `[modes.name]` for `coda run --mode name` and `/mode name <task>` in the TUI.

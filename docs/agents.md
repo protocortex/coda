@@ -104,6 +104,8 @@ Hooks load only from the user's `config.toml`, as `[[hooks]]` entries. See [docs
 
 ## Built-in abilities
 
+Use `coda abilities status` in the project directory or `/help` in the TUI to inspect the configured handlers. The output names the built-in, user or trusted project definition in use. When a project override awaits trust, it shows the active fallback. A missing handler is unavailable. The current session mode and backend still determine whether a task can run.
+
 Run `coda abilities list` to see the six built-in ability names, descriptions, inputs and handlers. The command does not need a running daemon and lists the catalog even when config disables an ability.
 
 In the TUI, `/ability <name> <task>` runs `plan`, `implement`, `review`, `audit`, `verify` or `search`. `plan` enters read-only plan mode and sends the task. `implement` leaves plan mode and sends the approved plan with the task. The `review`, `verify` and `search` abilities run their named agents in plan mode. `review` keeps the `/review` prompt that asks the reviewer to inspect the target. `audit` resolves the `audit` command and runs its prompt in plan mode. Plan mode remains active after an audit turn.

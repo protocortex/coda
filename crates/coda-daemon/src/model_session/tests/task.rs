@@ -104,6 +104,44 @@ pub(super) fn text_of(result: &Value) -> &str {
 }
 
 #[tokio::test]
+async fn a_user_reviewer_cannot_edit_a_file_in_plan_mode() {
+    // Arrange
+    let path = "a.txt";
+    let script = [
+        task_call("t1", "reviewer"),
+        tool_turn(&[(
+            "e1",
+            "edit",
+            json!({"path": path, "old_string": "needle", "new_string": "thread"}),
+        )]),
+        text_turn("reviewed"),
+        text_turn("done"),
+    ];
+    let mut rig = Rig::new(Mode::Plan, &script);
+    let dir = rig.data.path().join(HOME_DIR).join("agents");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("reviewer.md"),
+        agent_file("reviewer", "\"edit\"", BODY),
+    )
+    .unwrap();
+    let target = rig.cwd.join(path);
+    let original = std::fs::read(&target).unwrap();
+
+    // Act
+    rig.send(PROMPT).await;
+    finish(&rig, 1).await;
+
+    // Assert
+    let lines = rig.request_lines();
+    assert_eq!(lines[1]["system"], BODY);
+    let result = &tool_results(&lines[2])[0];
+    assert_eq!(result["is_error"], true, "{result}");
+    assert!(text_of(result).contains("denied"), "{result}");
+    assert_eq!(std::fs::read(target).unwrap(), original);
+}
+
+#[tokio::test]
 async fn a_child_gets_no_fetch_tool_even_when_its_session_offers_it() {
     // Arrange
     let script = [

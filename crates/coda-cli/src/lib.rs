@@ -91,7 +91,7 @@ async fn execute(cli: Cli, ctx: &Context, io: &mut Io<'_>) -> Result<ExitCode, C
         Some(Command::Login(args)) => return login::run(ctx, io, args).await,
         Some(Command::Review(args)) => return review::run(ctx, io, force, args).await,
         Some(Command::Agents(command)) => return agents::run(ctx, io, &command),
-        Some(Command::Abilities(command)) => return abilities::run(io, &command),
+        Some(Command::Abilities(command)) => return abilities::run(ctx, io, &command),
         Some(Command::Checkpoints(command)) => return checkpoints_cmd::run(ctx, io, command).await,
         Some(Command::Worktree(command)) => return worktree_cmd::run(ctx, io, command).await,
         Some(Command::Describe(args)) => return describe::run(ctx, io, args).await,

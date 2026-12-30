@@ -267,6 +267,7 @@ const RESTART_NOTE: &str = "then restart the UI";
 /// after a restart.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserCommands {
+    ability_status: BTreeMap<&'static str, String>,
     pub(crate) initial: Option<coda_protocol::types::BackendKind>,
     pub(crate) abilities: BTreeMap<String, bool>,
     models: Vec<String>,
@@ -351,6 +352,10 @@ impl UserCommands {
     #[must_use]
     pub fn from_catalog(catalog: &Catalog) -> Self {
         let mut commands = Self {
+            ability_status: all()
+                .iter()
+                .map(|ability| (ability.name(), catalog.ability_status(ability)))
+                .collect(),
             skipped: catalog.problems_hint(),
             ..Self::default()
         };
@@ -450,6 +455,14 @@ impl UserCommands {
     #[must_use]
     pub fn help_lines(&self) -> Vec<String> {
         let mut lines = vec![built_in_help()];
+        for ability in all() {
+            let name = ability.name();
+            if !self.ability_enabled(name) {
+                lines.push(format!("{name}: disabled in config.toml"));
+            } else if let Some(status) = self.ability_status.get(name) {
+                lines.push(format!("{name}: {status}"));
+            }
+        }
         if !self.models.is_empty() {
             lines.push("Choose a model in a new session with /backend provider:model".to_owned());
             lines.extend(self.model_lines());

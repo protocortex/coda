@@ -92,7 +92,7 @@ pub enum Command {
     /// Check, list and trust agent, skill and command definitions.
     #[command(subcommand)]
     Agents(AgentsCommand),
-    /// List the built-in abilities.
+    /// Inspect built-in abilities and their configured handlers.
     #[command(subcommand)]
     Abilities(AbilitiesCommand),
     /// Log a backend in through its own CLI (`claude auth login` or `codex login`) in this
@@ -106,6 +106,8 @@ pub enum Command {
 pub enum AbilitiesCommand {
     /// List each built-in ability and its input and handler.
     List,
+    /// Show configured handlers and project trust for this directory.
+    Status,
 }
 
 #[derive(Debug, Args)]
