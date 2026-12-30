@@ -2,7 +2,7 @@
 
 A coding agent, harness and chat interface, written in Rust.
 
-Status: early development. The previous TypeScript implementation lives in `protocortex/coda-ts`.
+Status: early development. See the [product roadmap](docs/roadmap.md). The previous TypeScript implementation lives in `protocortex/coda-ts`.
 
 License: Apache-2.0. See `LICENSE` and [docs/licensing.md](docs/licensing.md).
 

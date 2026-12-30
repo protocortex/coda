@@ -15,7 +15,27 @@ The main product boundaries are:
 
 ## Roadmap
 
-### Stage 1 — Establish the ability system and local-first core
+### Priority and delivery order
+
+Priority describes sequence and product value, not release dates. Status records what the repository supports today. A partial item has working pieces but does not meet its exit check.
+
+| Priority | Feature | Status | Exit check |
+| --- | --- | --- | --- |
+| P0 | Built-in ability catalog and execution | Partial | One catalog defines stable names, descriptions, task inputs, policy needs and handlers for plan, implement, review, audit, verify and search. The TUI uses it to validate and run abilities. The CLI lists the same definitions. |
+| P1 | User-owned abilities and clear configuration | Partial | Users can disable, replace or add abilities independently. The UI and CLI show each active definition's source and trust state. |
+| P1 | Deterministic code navigation and search | Partial | Search and symbol lookup return local results without model interpretation, with documented fallbacks when language services are missing. |
+| P1 | Provider parity and honest usage | Partial | The same configured ability can use supported API and CLI backends. Model choices and usage details reflect what each backend reports. |
+| P1 | TUI workflow completion | Partial | Users can queue and steer turns, recover queued prompts, and see held queues. The UI reports session attention and fork lineage. See [#364](https://github.com/protocortex/coda/issues/364), [#365](https://github.com/protocortex/coda/issues/365), [#333](https://github.com/protocortex/coda/issues/333) and [#389](https://github.com/protocortex/coda/issues/389). |
+| P1 | End-to-end workflow evidence | Partial | Offline fixtures cover ability runs, provider failures and recovery. A small sample app can be built and checked with a clear report of what passed, failed or was skipped. |
+| P2 | Coda-owned scheduling and capacity | Proposed | Coda can explain why independent work started, waited, stopped or resumed, and can recover interrupted work safely. |
+| P2 | Deterministic simulation and replay | Proposed | Recorded inputs can compare queue and recovery policies before those policies affect user work. |
+| P3 | Advanced scheduling policies | Research | A more complex policy has measured gains over a simple queue on representative workloads. |
+
+The first implementation slice is the P0 ability catalog. It should make the existing abilities explicit before adding more handlers or custom ability files. The catalog can then drive `/help`, a CLI listing command, configuration checks and TUI dispatch from one source.
+
+Keep validation active throughout delivery. The P1 end-to-end evidence work supports every earlier feature and should grow with each ability and provider path.
+
+### Stage 1: Establish the ability system and local-first core
 
 Make abilities explicit, discoverable, configurable and consistently executable.
 
@@ -27,7 +47,7 @@ Make abilities explicit, discoverable, configurable and consistently executable.
 
 **Exit signal:** a user can inspect the available abilities, configure one without disabling unrelated abilities, and run code search locally with results that do not depend on model interpretation.
 
-### Stage 2 — Make model and CLI backends work through one orchestration layer
+### Stage 2: Make model and CLI backends work through one orchestration layer
 
 Keep provider-specific details behind adapters while allowing Coda to send the right task, prompt and constraints to each backend.
 
@@ -40,7 +60,7 @@ Keep provider-specific details behind adapters while allowing Coda to send the r
 
 **Exit signal:** the same configured ability can run against supported API and CLI backends, and backend-specific model and usage information is reported accurately.
 
-### Stage 3 — Finish configurable defaults and user-owned systems
+### Stage 3: Finish configurable defaults and user-owned systems
 
 Make customization a supported product path rather than an escape hatch.
 
@@ -51,7 +71,7 @@ Make customization a supported product path rather than an escape hatch.
 
 **Exit signal:** users can build a custom setup from selected defaults and their own definitions, and can understand which configuration is active and why.
 
-### Stage 4 — Improve the TUI for real coding work
+### Stage 4: Improve the TUI for real coding work
 
 Keep the interface simple while making long sessions and varied outputs easier to follow.
 
@@ -63,7 +83,7 @@ Keep the interface simple while making long sessions and varied outputs easier t
 
 **Exit signal:** users can tell what Coda is doing, which backend is doing it, and what usage information is known without leaving the TUI.
 
-### Stage 5 — Add scheduling, capacity management and replay
+### Stage 5: Add scheduling, capacity management and replay
 
 Implement these capabilities inside Coda so the user gets one integrated workflow.
 
@@ -75,7 +95,7 @@ Implement these capabilities inside Coda so the user gets one integrated workflo
 
 **Exit signal:** Coda can explain why work was scheduled or deferred, recover interrupted work safely, and show evidence that a scheduling change improves real workloads.
 
-### Stage 6 — Validate the whole workflow and ship steadily
+### Stage 6: Validate the whole workflow and ship steadily
 
 Use practical projects and repeatable checks to confirm that the product works end to end.
 
