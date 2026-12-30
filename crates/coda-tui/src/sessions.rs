@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use coda_abilities::{AbilityHandler, TaskTransform, ability};
 use coda_client::{Client, ClientError, Subscription};
 use coda_config::timing::Timing;
 use coda_protocol::events::{
@@ -641,14 +642,17 @@ impl Link {
     }
 
     async fn run_ability(&self, name: &str, task: &str) -> Result<(), (&'static str, ClientError)> {
-        let (agent, task) = match name {
-            "review" => ("reviewer", crate::commands::review_prompt(task)),
-            "search" => ("explore", task.to_owned()),
-            "verify" => ("verifier", task.to_owned()),
-            _ => {
-                self.notice(format!("unknown ability `{name}`"));
-                return Ok(());
-            }
+        let Some(definition) = ability(name) else {
+            self.notice(format!("unknown ability `{name}`"));
+            return Ok(());
+        };
+        let AbilityHandler::Agent(agent) = definition.handler() else {
+            self.notice(format!("ability `{name}` does not run an agent"));
+            return Ok(());
+        };
+        let task = match definition.task_transform() {
+            TaskTransform::Identity => task.to_owned(),
+            TaskTransform::ReviewTarget => crate::commands::review_prompt(task),
         };
         let Some(session_id) = self.current() else {
             self.notice("there is no session to run the ability in".to_owned());

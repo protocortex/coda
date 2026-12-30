@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use coda_abilities::{AbilityHandler, AbilityPolicy, ability, all};
 use coda_config::tui::NotifyMode;
 use coda_protocol::events::{Event, InterruptCause, TodoItem};
 use coda_protocol::methods::{Capabilities, SessionDiffResult, SessionSummary};
@@ -708,6 +709,81 @@ impl App {
         }
     }
 
+    fn run_ability(&mut self, name: &str, task: &str) {
+        let Some(definition) = ability(name) else {
+            let available = all()
+                .iter()
+                .map(coda_abilities::AbilityDefinition::name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.chat.push_notice(format!(
+                "unknown ability `{name}`; available abilities: {available}"
+            ));
+            return;
+        };
+        if !self.user_commands.ability_enabled(name) {
+            self.chat
+                .push_notice(format!("ability `{name}` is disabled in config.toml"));
+            return;
+        }
+        if self.turn_running {
+            self.chat.push_notice(MODE_CHANGE_BUSY.to_owned());
+            return;
+        }
+        match (definition.policy(), definition.handler()) {
+            (AbilityPolicy::PlanMode, AbilityHandler::PlanMode) => {
+                if self.status.mode() == Mode::Plan {
+                    self.chat.push_notice(ALREADY_PLANNING.to_owned());
+                    return;
+                }
+                self.change_mode(Mode::Plan, Some(task.to_owned()));
+            }
+            (AbilityPolicy::RequiresPlan, AbilityHandler::ImplementFromPlan) => {
+                if self.status.mode() != Mode::Plan {
+                    self.chat.push_notice(NOT_PLANNING.to_owned());
+                    return;
+                }
+                let prompt = commands::implement_prompt(self.plan.as_deref());
+                self.change_mode(Mode::Default, Some(format!("{prompt}\n\n{task}")));
+            }
+            (AbilityPolicy::ReadOnlyAgent, AbilityHandler::Agent(_)) => {
+                if self.status.mode() != Mode::Plan {
+                    self.chat.push_notice(NOT_PLANNING.to_owned());
+                    return;
+                }
+                self.send(LinkCommand::RunAbility {
+                    name: name.to_owned(),
+                    task: task.to_owned(),
+                });
+            }
+            (AbilityPolicy::CommandInPlan, AbilityHandler::Command(command)) => {
+                let prompt = match self.user_commands.resolve(&format!("/{command}"), task) {
+                    Resolved::Prompt(prompt) => prompt,
+                    Resolved::Refused(reason) => {
+                        self.chat.push_notice(reason);
+                        return;
+                    }
+                    Resolved::Unknown => {
+                        self.chat.push_notice(format!(
+                            "ability `{name}` is unavailable because its command is disabled or missing"
+                        ));
+                        return;
+                    }
+                    Resolved::Mode(_, _) => return,
+                };
+                let typed = format!("/ability {name} {task}");
+                if self.status.mode() == Mode::Plan {
+                    self.send_message(&prompt, &typed);
+                } else {
+                    self.change_mode(Mode::Plan, Some(prompt));
+                }
+            }
+            _ => self.chat.push_notice(format!(
+                "ability `{name}` has an unsupported handler configuration"
+            )),
+        }
+    }
+
     fn run_command(&mut self, command: Command) {
         let link_command = match command {
             Command::Sessions => LinkCommand::ListSessions,
@@ -744,40 +820,7 @@ impl App {
                 return;
             }
             Command::Plan => return self.change_mode(Mode::Plan, None),
-            Command::Ability(name, task) => {
-                if !self.user_commands.ability_enabled(&name) {
-                    self.chat
-                        .push_notice(format!("ability `{name}` is disabled in config.toml"));
-                    return;
-                }
-                if self.turn_running {
-                    self.chat.push_notice(MODE_CHANGE_BUSY.to_owned());
-                    return;
-                }
-                if name == "plan" {
-                    if self.status.mode() == Mode::Plan {
-                        self.chat.push_notice(ALREADY_PLANNING.to_owned());
-                        return;
-                    }
-                    return self.change_mode(Mode::Plan, Some(task));
-                }
-                if name == "implement" {
-                    if self.status.mode() != Mode::Plan {
-                        self.chat.push_notice(NOT_PLANNING.to_owned());
-                        return;
-                    }
-                    let prompt = commands::implement_prompt(self.plan.as_deref());
-                    return self.change_mode(Mode::Default, Some(format!("{prompt}\n\n{task}")));
-                }
-                if !matches!(name.as_str(), "review" | "search" | "verify") {
-                    self.chat.push_notice(format!(
-                        "unknown ability `{name}`; available abilities: plan, implement, review, search, verify"
-                    ));
-                    return;
-                }
-                self.send(LinkCommand::RunAbility { name, task });
-                return;
-            }
+            Command::Ability(name, task) => return self.run_ability(&name, &task),
             Command::PlanSave(path) => {
                 self.save_plan(&path);
                 return;
@@ -1075,6 +1118,8 @@ impl Default for App {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use crossterm::event::{KeyCode, KeyEventKind, KeyEventState, KeyModifiers};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -3199,6 +3244,94 @@ mod tests {
         // Assert
         let shown = wide_screen(&app);
         assert!(shown.contains("plan mode"), "{shown}");
+    }
+
+    #[test]
+    fn the_audit_ability_sends_its_command_prompt_in_plan_mode() {
+        // Arrange
+        let (mut app, mut commands) = linked();
+        app.handle_event(LinkEvent::SessionStarted(session_in(Mode::Plan)));
+        app.set_user_commands(UserCommands::from_catalog(&coda_agents::Catalog::builtin()));
+
+        // Act
+        type_line(&mut app, "/ability audit inspect the workflow");
+
+        // Assert
+        let sent = sent(&mut commands);
+        assert!(
+            matches!(sent.as_slice(), [LinkCommand::Send(prompt)] if prompt.contains("inspect the workflow"))
+        );
+    }
+
+    #[test]
+    fn the_audit_ability_enters_plan_mode_before_sending_its_command_prompt() {
+        // Arrange
+        let (mut app, mut commands) = linked();
+        app.handle_event(LinkEvent::SessionStarted(session("s-1")));
+        app.set_user_commands(UserCommands::from_catalog(&coda_agents::Catalog::builtin()));
+
+        // Act
+        type_line(&mut app, "/ability audit inspect the workflow");
+
+        // Assert
+        assert!(matches!(
+            sent(&mut commands).as_slice(),
+            [LinkCommand::SetMode {
+                mode: Mode::Plan,
+                then: Some(prompt)
+            }] if prompt.contains("inspect the workflow")
+        ));
+    }
+
+    #[test]
+    fn an_unknown_ability_notice_lists_catalog_names() {
+        // Arrange
+        let mut app = App::new();
+
+        // Act
+        type_line(&mut app, "/ability unknown do something");
+
+        // Assert
+        let shown = wide_screen(&app);
+        assert!(
+            shown.contains("available abilities: plan, implement, review, audit, verify, search"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_disabled_ability_is_refused_before_dispatch() {
+        // Arrange
+        let (mut app, mut commands) = linked();
+        app.handle_event(LinkEvent::SessionStarted(session_in(Mode::Plan)));
+        app.set_user_commands(
+            UserCommands::default().with_abilities(BTreeMap::from([("audit".to_owned(), false)])),
+        );
+
+        // Act
+        type_line(&mut app, "/ability audit inspect the workflow");
+
+        // Assert
+        assert_eq!(sent(&mut commands), Vec::<LinkCommand>::new());
+        assert!(wide_screen(&app).contains("ability `audit` is disabled"));
+    }
+
+    #[test]
+    fn an_unavailable_audit_command_is_refused() {
+        // Arrange
+        let (mut app, mut commands) = linked();
+        app.handle_event(LinkEvent::SessionStarted(session_in(Mode::Plan)));
+
+        // Act
+        type_line(&mut app, "/ability audit inspect the workflow");
+
+        // Assert
+        assert_eq!(sent(&mut commands), Vec::<LinkCommand>::new());
+        let shown = wide_screen(&app);
+        assert!(
+            shown.contains("is unavailable because its command"),
+            "{shown}"
+        );
     }
 
     #[test]

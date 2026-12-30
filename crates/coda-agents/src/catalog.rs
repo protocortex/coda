@@ -15,6 +15,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use coda_abilities::{DefinitionKind, ability_for_definition};
 use coda_store::{Store, StoreError};
 use tracing::{debug, warn};
 
@@ -313,15 +314,13 @@ impl Catalog {
     #[must_use]
     pub fn with_defaults(mut self, defaults: &coda_config::config::Defaults) -> Self {
         let enabled = |kind: Kind, name: &str, group: bool| {
-            let ability = match (kind, name) {
-                (Kind::Agent, "implementer") => Some("implement"),
-                (Kind::Agent, "reviewer") => Some("review"),
-                (Kind::Agent, "verifier") => Some("verify"),
-                (Kind::Agent, "explore") => Some("search"),
-                (Kind::Skill, "audit") | (Kind::Command, "audit") => Some("audit"),
-                _ => None,
+            let definition_kind = match kind {
+                Kind::Agent => DefinitionKind::Agent,
+                Kind::Skill => DefinitionKind::Skill,
+                Kind::Command => DefinitionKind::Command,
             };
-            ability
+            ability_for_definition(definition_kind, name)
+                .map(coda_abilities::AbilityDefinition::name)
                 .and_then(|name| defaults.capabilities.get(name))
                 .copied()
                 .unwrap_or(group)

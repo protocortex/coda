@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use coda_abilities::all;
 use coda_agents::{Catalog, CommandDef, CommandLookupError, Kind, Source};
 use coda_config::config::{ModeBase, RunMode};
 use coda_protocol::types::{Mode, SessionId};
@@ -31,8 +32,16 @@ const COMMANDS: [&str; 14] = [
     "help",
     "quit",
 ];
-/// The built-in commands as `/help` lists them.
-const BUILT_IN_HELP: &str = "Built-in commands: /sessions or Ctrl+K, /new, /resume <id>, /model <alias>, /backend [name], /plan [save <path>], /ability <name> <task>, /implement, /diff, /review [target], /limits, /resume-at-reset [on|off], /help, /quit";
+fn built_in_help() -> String {
+    let abilities = all()
+        .iter()
+        .map(coda_abilities::AbilityDefinition::name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Built-in commands: /sessions or Ctrl+K, /new, /resume <id>, /model <alias>, /backend [name], /plan [save <path>], /ability <name> <task> ({abilities}), /implement, /diff, /review [target], /limits, /resume-at-reset [on|off], /help, /quit"
+    )
+}
 
 /// A command the user can type instead of a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,7 +449,7 @@ impl UserCommands {
     /// The lines `/help` shows.
     #[must_use]
     pub fn help_lines(&self) -> Vec<String> {
-        let mut lines = vec![BUILT_IN_HELP.to_owned()];
+        let mut lines = vec![built_in_help()];
         if !self.models.is_empty() {
             lines.push("Choose a model in a new session with /backend provider:model".to_owned());
             lines.extend(self.model_lines());
@@ -574,6 +583,20 @@ mod tests {
             assert!(prompt.contains("task tool"), "{prompt}");
             assert!(prompt.contains("\"reviewer\""), "{prompt}");
         }
+    }
+
+    #[test]
+    fn help_lists_each_catalog_ability() {
+        // Arrange
+        let help = UserCommands::default().help_lines().join("\n");
+
+        // Act
+        let listed = coda_abilities::all()
+            .iter()
+            .all(|ability| help.contains(ability.name()));
+
+        // Assert
+        assert!(listed, "{help}");
     }
 
     #[test]
@@ -728,7 +751,12 @@ mod tests {
         let help = UserCommands::default().help_lines().join("\n");
         for name in COMMANDS {
             // Arrange / Act
-            let parsed = parse(&format!("{SLASH}{name} x"));
+            let line = if name == "ability" {
+                format!("{SLASH}{name} review x")
+            } else {
+                format!("{SLASH}{name} x")
+            };
+            let parsed = parse(&line);
 
             // Assert
             assert!(

@@ -92,11 +92,20 @@ pub enum Command {
     /// Check, list and trust agent, skill and command definitions.
     #[command(subcommand)]
     Agents(AgentsCommand),
+    /// List the built-in abilities.
+    #[command(subcommand)]
+    Abilities(AbilitiesCommand),
     /// Log a backend in through its own CLI (`claude auth login` or `codex login`) in this
     /// terminal, then check the login again. Coda never sees the login flow or the token.
     ///
     /// Exit codes: 0 logged in, 64 bad usage, 70 left logged out or the login failed.
     Login(LoginArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AbilitiesCommand {
+    /// List each built-in ability and its input and handler.
+    List,
 }
 
 #[derive(Debug, Args)]

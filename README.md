@@ -50,6 +50,8 @@ The binary is `target/debug/coda`. Put it on your `PATH` for the commands below.
 
 Write a starter config, enable one provider in it, then restart the daemon and open the terminal UI.
 
+Run `coda abilities list` to see the built-in ability names, descriptions, inputs and handlers. It works without a running daemon and lists definitions even when config disables an ability.
+
 ```sh
 coda init
 $EDITOR "${CODA_HOME:-$HOME/.config/coda}/config.toml"

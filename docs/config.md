@@ -64,6 +64,8 @@ instructions = "Trace callers and summarize the effects of a change."
 
 The group switches enable bundled agents, skills and commands and default to true. `[defaults.capabilities]` turns named abilities on or off regardless of those group switches. For example, the configuration above disables the bundled groups, then keeps the review and implementation abilities plus audit skill and command. Current ability keys are `plan`, `implement`, `review`, `verify`, `search` and `audit`. A capability key takes precedence over a group switch for the built-in definitions that provide that ability. Personal and trusted project definitions continue to load.
 
+`coda abilities list` reports the built-in catalog without starting the daemon. It lists all six definitions even when a capability or group switch makes one unavailable. In the TUI, `/ability audit <task>` resolves the audit command and runs it in plan mode. A command override can replace the prompt, while the catalog keeps the plan-mode policy.
+
 The optional `system_prompt` replaces the opening instructions for Coda's own model sessions. Use an empty string to remove them. Rules for untrusted data from web pages and external tools still apply. Delegated CLI backends and child agents have their own instructions. Restart the daemon and reopen the UI after changing the configuration.
 
 Run `coda run --mode inspect --prompt "Check the parser"` or type `/mode inspect Check the parser` in an active TUI session that supports mode changes. The mode prepends its instructions to this task. In the TUI the base permission level stays active until changed. The UI lists configured modes in `/help`. An existing command file named `mode` takes precedence in the UI.

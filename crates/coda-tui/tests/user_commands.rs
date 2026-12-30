@@ -15,7 +15,7 @@ use coda_daemon::subscribe::Hub;
 use coda_daemon::turn::{TurnConfig, Turns};
 use coda_daemon::watchdog;
 use coda_protocol::events::Event;
-use coda_protocol::types::BackendKind;
+use coda_protocol::types::{BackendKind, Mode};
 use coda_store::Store;
 use coda_tui::app::{App, LinkEvent};
 use coda_tui::commands::UserCommands;
@@ -150,6 +150,58 @@ fn a_user_command_file_runs_as_a_slash_command_and_sends_its_expanded_prompt() {
         [LinkCommand::Send(
             "Review the parser change and report problems only.".to_owned()
         )]
+    );
+}
+
+#[test]
+fn a_pending_project_audit_command_leaves_the_built_in_prompt_active() {
+    // Arrange
+    let f = files();
+    f.project_command(
+        "audit",
+        "+++\nname = \"audit\"\ndescription = \"Pending project audit.\"\n+++\nUntrusted prompt $ARGUMENTS\n",
+    );
+    let (mut app, mut link) = app_with(f.untrusted());
+    let expected = Catalog::builtin()
+        .command("audit")
+        .unwrap()
+        .def
+        .expand("inspect the workflow")
+        .unwrap();
+
+    // Act
+    type_line(&mut app, "/ability audit inspect the workflow");
+
+    // Assert
+    assert_eq!(
+        sent(&mut link),
+        [LinkCommand::SetMode {
+            mode: Mode::Plan,
+            then: Some(expected),
+        }]
+    );
+}
+
+#[test]
+fn a_trusted_project_audit_prompt_cannot_change_its_plan_mode_policy() {
+    // Arrange
+    let f = files();
+    f.project_command(
+        "audit",
+        "+++\nname = \"audit\"\ndescription = \"Trusted project audit.\"\n+++\nCustom audit: $ARGUMENTS\n",
+    );
+    let (mut app, mut link) = app_with(f.trusted());
+
+    // Act
+    type_line(&mut app, "/ability audit inspect the workflow");
+
+    // Assert
+    assert_eq!(
+        sent(&mut link),
+        [LinkCommand::SetMode {
+            mode: Mode::Plan,
+            then: Some("Custom audit: inspect the workflow".to_owned()),
+        }]
     );
 }
 

@@ -102,6 +102,14 @@ Which commands run:
 
 Hooks load only from the user's `config.toml`, as `[[hooks]]` entries. See [docs/config.md](config.md#hooks) for the events, the payload and what a failure does. A sub-agent's tool calls run the same `pre_tool` and `post_tool` hooks as the session's. A hook key (`hook`, `hooks`, `pre_tool`, `post_tool`, `pre_tool_use`, `post_tool_use`, `session_start`) in any definition file is an error, and that file is not loaded.
 
+## Built-in abilities
+
+Run `coda abilities list` to see the six built-in ability names, descriptions, inputs and handlers. The command does not need a running daemon and lists the catalog even when config disables an ability.
+
+In the TUI, `/ability <name> <task>` runs `plan`, `implement`, `review`, `audit`, `verify` or `search`. `plan` enters read-only plan mode and sends the task. `implement` leaves plan mode and sends the approved plan with the task. The `review`, `verify` and `search` abilities run their named agents in plan mode. `review` keeps the `/review` prompt that asks the reviewer to inspect the target. `audit` resolves the `audit` command and runs its prompt in plan mode. Plan mode remains active after an audit turn.
+
+The ability policy comes from the built-in catalog. User or project agent and command files can change prompt text under the existing trust rules, but they cannot change an ability's mode or permission policy. The daemon remains the authority for tool permissions.
+
 ## Built-in agents
 
 Seven agents ship in the binary. They are ordinary agent files that are checked by the same lint as yours, and `coda agents list` shows them as `built-in`.

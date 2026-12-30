@@ -444,14 +444,16 @@ Inspect dependencies.",
 fn granular_defaults_keep_selected_capabilities() {
     // Arrange
     let defaults = coda_config::config::Config::from_toml_str(
-        r#"[defaults]
+        r"[defaults]
 agents=false
 skills=false
 commands=false
 [defaults.capabilities]
 review=true
 implement=true
-audit=true"#,
+audit=true
+verify=true
+search=true",
     )
     .unwrap()
     .config
@@ -464,7 +466,7 @@ audit=true"#,
             .agents()
             .map(|e| e.def.name.as_str())
             .collect::<Vec<_>>(),
-        ["implementer", "reviewer"]
+        ["explore", "implementer", "reviewer", "verifier"]
     );
     assert_eq!(
         catalog
