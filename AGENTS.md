@@ -41,6 +41,8 @@ bash scripts/check-conflict-markers.sh
 
 ## Writing
 
+- When you finish a roadmap task, update the progress checklist in `docs/roadmap.md`. In the user update, list completed and pending tasks, put the next task first and link the roadmap commit. Mark local work as local.
+
 - Use plain, simple English in code comments, docs, commit messages and pull request text. Give the reason for a change, not only what changed.
 - Do not use em dashes or en dashes.
 - Add a line under `[Unreleased]` in `CHANGELOG.md` for every change a user can see, under `Added`, `Changed` or `Fixed`. Update the docs under `docs/` and the README when you change what they describe.

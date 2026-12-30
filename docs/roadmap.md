@@ -21,7 +21,7 @@ Priority describes sequence and product value, not release dates. Status records
 
 | Priority | Feature | Status | Exit check |
 | --- | --- | --- | --- |
-| P0 | Built-in ability catalog and execution | Partial | One catalog defines stable names, descriptions, task inputs, policy needs and handlers for plan, implement, review, audit, verify and search. The TUI uses it to validate and run abilities. The CLI lists the same definitions. |
+| P0 | Built-in ability catalog and execution | Current | One catalog defines stable names, descriptions, task inputs, policy needs and handlers for plan, implement, review, audit, verify and search. The TUI uses it to validate and run abilities. The CLI lists the same definitions. |
 | P1 | User-owned abilities and clear configuration | Partial | Users can disable, replace or add abilities independently. The UI and CLI show each active definition's source and trust state. |
 | P1 | Deterministic code navigation and search | Partial | Search and symbol lookup return local results without model interpretation, with documented fallbacks when language services are missing. |
 | P1 | Provider parity and honest usage | Partial | The same configured ability can use supported API and CLI backends. Model choices and usage details reflect what each backend reports. |
@@ -31,7 +31,26 @@ Priority describes sequence and product value, not release dates. Status records
 | P2 | Deterministic simulation and replay | Proposed | Recorded inputs can compare queue and recovery policies before those policies affect user work. |
 | P3 | Advanced scheduling policies | Research | A more complex policy has measured gains over a simple queue on representative workloads. |
 
-The first implementation slice is the P0 ability catalog. It should make the existing abilities explicit before adding more handlers or custom ability files. The catalog can then drive `/help`, a CLI listing command, configuration checks and TUI dispatch from one source.
+### Progress checklist
+
+Update this checklist when a task finishes. Link completed work to its commit and keep the next task at the top of the pending list. The table above tracks whole features.
+
+**Complete**
+
+- [x] P0. Define the six built-in abilities in [one catalog](https://github.com/protocortex/coda/commit/c6098e049d267d4ecbffa8cedb971a1cd2d29c80).
+- [x] P0. Use the catalog for [TUI dispatch, help and `coda abilities list`](https://github.com/protocortex/coda/commit/f1fedcdddee85a2272eeb385644d5bf2f1b0088f).
+
+**Pending**
+
+- [ ] P1. Publish `coda abilities status` and the matching TUI help. Local tests cover disabled abilities, user overrides and project files waiting for trust.
+- [ ] P1. Let users add or replace abilities with explicit permission limits. Test that project files cannot grant themselves more access.
+- [ ] P1. Return local search and symbol results with documented fallbacks.
+- [ ] P1. Run the same ability across supported backends and report known usage.
+- [ ] P1. Finish prompt queues, session attention and fork history in the TUI.
+- [ ] P1. Add offline workflow checks for failures, recovery and a sample app.
+- [ ] P2. Explain scheduling decisions and recover interrupted work.
+- [ ] P2. Replay recorded inputs to compare queue and recovery policies.
+- [ ] P3. Measure advanced scheduling policies against a simple queue.
 
 Keep validation active throughout delivery. The P1 end-to-end evidence work supports every earlier feature and should grow with each ability and provider path.
 
