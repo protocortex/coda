@@ -277,9 +277,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "coda-abilities"
+version = "0.1.0"
+
+[[package]]
 name = "coda-agents"
 version = "0.1.0"
 dependencies = [
+ "coda-abilities",
  "coda-config",
  "coda-store",
  "coda-tools",
@@ -297,6 +302,7 @@ name = "coda-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "coda-abilities",
  "coda-agents",
  "coda-client",
  "coda-config",
@@ -526,6 +532,7 @@ name = "coda-tui"
 version = "0.1.0"
 dependencies = [
  "aekit",
+ "coda-abilities",
  "coda-agents",
  "coda-client",
  "coda-config",

@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 aekit = { version = "=0.2.0", git = "https://github.com/AmplifiedEngineer/aekit", rev = "d46b4f207e0e24b2a1fb1e0d4de25b2d8f0de635", features = ["markdown"] }
+coda-abilities = { path = "../coda-abilities" }
 coda-agents = { path = "../coda-agents" }
 coda-client = { path = "../coda-client" }
 coda-config = { path = "../coda-config" }

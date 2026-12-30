@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+coda-abilities = { path = "../coda-abilities" }
 coda-config = { path = "../coda-config" }
 coda-store = { path = "../coda-store" }
 coda-tools = { path = "../coda-tools" }
