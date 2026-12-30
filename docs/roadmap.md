@@ -39,10 +39,10 @@ Update this checklist when a task finishes. Link completed work to its commit an
 
 - [x] P0. Define the six built-in abilities in [one catalog](https://github.com/protocortex/coda/commit/c6098e049d267d4ecbffa8cedb971a1cd2d29c80).
 - [x] P0. Use the catalog for [TUI dispatch, help and `coda abilities list`](https://github.com/protocortex/coda/commit/f1fedcdddee85a2272eeb385644d5bf2f1b0088f).
+- [x] P1. Show [configured handlers and project trust](https://github.com/protocortex/coda/commit/275ce500f5a0b2715f42d4b513f838111f0636b6) in `coda abilities status` and TUI `/help`. Verify that a custom reviewer cannot edit files in plan mode.
 
 **Pending**
 
-- [ ] P1. Publish `coda abilities status` and the matching TUI help. Local tests cover disabled abilities, user overrides and project files waiting for trust.
 - [ ] P1. Let users add or replace abilities with explicit permission limits. Test that project files cannot grant themselves more access.
 - [ ] P1. Return local search and symbol results with documented fallbacks.
 - [ ] P1. Run the same ability across supported backends and report known usage.
