@@ -125,9 +125,9 @@ async fn a_body_enters_the_context_only_after_the_model_asks_for_that_skill() {
 }
 
 #[tokio::test]
-async fn with_no_skills_the_model_is_offered_no_skill_tool() {
+async fn a_fresh_install_can_load_the_bundled_debug_skill() {
     // Arrange
-    let rig = faux_rig(&[text_turn("hello")]);
+    let rig = faux_rig(&[skill_call_turn("debug"), text_turn("done")]);
 
     // Act
     let outcome = rig.run().await;
@@ -135,14 +135,22 @@ async fn with_no_skills_the_model_is_offered_no_skill_tool() {
     // Assert
     assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.err);
     let requests = rig.requests();
-    assert_eq!(requests.len(), 1);
-    assert!(!offers_skill(&requests[0]));
+    assert_eq!(requests.len(), 2);
+    assert!(offers_skill(&requests[0]));
+    let marker = "Diagnose the reported failure";
+    assert!(!requests[0].to_string().contains(marker));
+    assert!(
+        requests[1]["messages"][2]["text"]
+            .as_str()
+            .unwrap()
+            .contains(marker)
+    );
 }
 
 #[tokio::test]
 async fn a_project_skill_is_offered_only_once_the_repository_is_trusted() {
     // Arrange
-    let rig = faux_rig(&[text_turn("one"), text_turn("two")]);
+    let rig = faux_rig(&[skill_call_turn("local"), text_turn("done")]);
     write(
         rig.work.path(),
         ".coda/skills/local.md",
@@ -160,10 +168,11 @@ async fn a_project_skill_is_offered_only_once_the_repository_is_trusted() {
     assert_eq!(before.code, ExitCode::SUCCESS, "{}", before.err);
     assert_eq!(after.code, ExitCode::SUCCESS, "{}", after.err);
     let requests = rig.requests();
-    assert_eq!(requests.len(), 2, "{requests:?}");
-    assert!(!offers_skill(&requests[0]), "{}", requests[0]);
-    assert!(offers_skill(&requests[1]), "{}", requests[1]);
-    for request in &requests {
-        assert!(!request.to_string().contains("LOCAL-BODY-MARKER"));
-    }
+    assert_eq!(requests.len(), 4, "{requests:?}");
+    let refused = &requests[1]["messages"][2];
+    assert_eq!(refused["is_error"], true);
+    assert!(!refused.to_string().contains("LOCAL-BODY-MARKER"));
+    let loaded = &requests[3]["messages"][2];
+    assert_eq!(loaded["is_error"], false);
+    assert!(loaded.to_string().contains("LOCAL-BODY-MARKER"));
 }

@@ -79,7 +79,7 @@ impl ChildEnv {
             Ok(catalog) => catalog,
             Err(error) => {
                 warn!(%error, "the definitions could not be read; only the built-in agents are offered");
-                Catalog::builtin()
+                Catalog::builtin().with_defaults(&self.config.defaults)
             }
         }
     }
@@ -91,7 +91,7 @@ impl ChildEnv {
     /// users of the store waiting.
     pub(super) async fn read_catalog(&self, cwd: &str) -> Result<Catalog, HubError> {
         let Some(home) = self.home.clone() else {
-            return Ok(Catalog::builtin());
+            return Ok(Catalog::builtin().with_defaults(&self.config.defaults));
         };
         let root = repo_identity(Path::new(cwd));
         let trusted_root = root.clone();
@@ -103,7 +103,7 @@ impl ChildEnv {
             Catalog::load_with_trust(&home, root.as_deref(), &trust)
         })
         .await?;
-        Ok(catalog)
+        Ok(catalog.with_defaults(&self.config.defaults))
     }
 }
 

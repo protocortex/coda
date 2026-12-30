@@ -16,16 +16,17 @@ use coda_protocol::events::{
 };
 use coda_protocol::jsonrpc::Notification;
 use coda_protocol::methods::{
-    DAEMON_BACKENDS, DAEMON_PING, DAEMON_STATUS, DaemonBackendsParams, DaemonBackendsResult,
-    DaemonStatusParams, DaemonStatusResult, PERMISSION_RESPOND, PermissionRespondParams,
-    PermissionRespondResult, PingParams, PingResult, SESSION_CANCEL, SESSION_COMPACT,
-    SESSION_CREATE, SESSION_DIFF, SESSION_LIST, SESSION_RESUME, SESSION_RESUME_AT_RESET,
-    SESSION_SEND, SESSION_SET_MODE, SESSION_SET_MODEL, SessionCancelParams, SessionCancelResult,
-    SessionCompactParams, SessionCompactResult, SessionCreateParams, SessionCreateResult,
-    SessionDiffParams, SessionDiffResult, SessionListParams, SessionListResult,
-    SessionResumeAtResetParams, SessionResumeAtResetResult, SessionResumeParams,
-    SessionResumeResult, SessionSendParams, SessionSendResult, SessionSetModeParams,
-    SessionSetModeResult, SessionSetModelParams, SessionSetModelResult, SessionSummary,
+    AGENT_RUN, AgentRunParams, DAEMON_BACKENDS, DAEMON_PING, DAEMON_STATUS, DaemonBackendsParams,
+    DaemonBackendsResult, DaemonStatusParams, DaemonStatusResult, PERMISSION_RESPOND,
+    PermissionRespondParams, PermissionRespondResult, PingParams, PingResult, SESSION_CANCEL,
+    SESSION_COMPACT, SESSION_CREATE, SESSION_DIFF, SESSION_LIST, SESSION_RESUME,
+    SESSION_RESUME_AT_RESET, SESSION_SEND, SESSION_SET_MODE, SESSION_SET_MODEL,
+    SessionCancelParams, SessionCancelResult, SessionCompactParams, SessionCompactResult,
+    SessionCreateParams, SessionCreateResult, SessionDiffParams, SessionDiffResult,
+    SessionListParams, SessionListResult, SessionResumeAtResetParams, SessionResumeAtResetResult,
+    SessionResumeParams, SessionResumeResult, SessionSendParams, SessionSendResult,
+    SessionSetModeParams, SessionSetModeResult, SessionSetModelParams, SessionSetModelResult,
+    SessionSummary,
 };
 use coda_protocol::types::{BackendKind, Mode, SessionId, SessionInfo};
 use serde_json::Value;
@@ -84,6 +85,8 @@ pub enum LinkCommand {
     ListSessions,
     /// Switch the current session to a model alias.
     SetModel(String),
+    /// Invoke a named ability against the current session.
+    RunAbility { name: String, task: String },
     /// Compact the conversation of the current session.
     Compact,
     /// Change the mode of the current session, then send `then` when given.
@@ -489,10 +492,14 @@ impl Link {
     }
 
     async fn start_new(&mut self) -> Result<(), ClientError> {
+        self.start_model(None).await
+    }
+
+    async fn start_model(&mut self, model: Option<String>) -> Result<(), ClientError> {
         let params = SessionCreateParams {
             backend: self.config.backend,
             cwd: self.config.cwd.clone(),
-            model: None,
+            model,
             mode: Mode::default(),
             client_request_id: None,
         };
@@ -558,6 +565,7 @@ impl Link {
                 .map(|sessions| self.tell(LinkEvent::Sessions(sessions)))
                 .map_err(|e| ("list the sessions", e)),
             LinkCommand::SetModel(alias) => self.set_model(alias).await,
+            LinkCommand::RunAbility { name, task } => self.run_ability(&name, &task).await,
             LinkCommand::Compact => self.compact().await,
             LinkCommand::SetMode { mode, then } => self.set_mode(mode, then).await,
             LinkCommand::ResumeAtReset(enabled) => self.resume_at_reset(enabled).await,
@@ -605,6 +613,17 @@ impl Link {
             .backends()
             .await
             .map_err(|e| ("list the backends", e))?;
+        let (name, model) = name
+            .split_once(':')
+            .map_or((name, None), |(backend, model)| {
+                (backend, Some(model.to_owned()))
+            });
+        let name = match name {
+            "codex" => "codex_app_server",
+            "claude-code" => "claude_code",
+            "openai-compat" => "openai_compat",
+            other => other,
+        };
         let Some(chosen) = backends.iter().copied().find(|b| backend_name(*b) == name) else {
             self.notice(format!(
                 "backend `{name}` is not available; choose one of: {}",
@@ -613,12 +632,38 @@ impl Link {
             return Ok(());
         };
         let previous = std::mem::replace(&mut self.config.backend, chosen);
-        if let Err(error) = self.start_new().await {
+        if let Err(error) = self.start_model(model).await {
             self.config.backend = previous;
             return Err(("start a session on that backend", error));
         }
         self.notice(TRANSCRIPT_NOT_CARRIED.to_owned());
         Ok(())
+    }
+
+    async fn run_ability(&self, name: &str, task: &str) -> Result<(), (&'static str, ClientError)> {
+        let (agent, task) = match name {
+            "review" => ("reviewer", crate::commands::review_prompt(task)),
+            "search" => ("explore", task.to_owned()),
+            "verify" => ("verifier", task.to_owned()),
+            _ => {
+                self.notice(format!("unknown ability `{name}`"));
+                return Ok(());
+            }
+        };
+        let Some(session_id) = self.current() else {
+            self.notice("there is no session to run the ability in".to_owned());
+            return Ok(());
+        };
+        let params = AgentRunParams {
+            session_id,
+            agent: agent.to_owned(),
+            text: task,
+        };
+        self.client
+            .request::<_, coda_protocol::methods::AgentRunResult>(AGENT_RUN, &params)
+            .await
+            .map(|_| ())
+            .map_err(|e| ("run the ability", e))
     }
 
     async fn set_model(&self, alias: String) -> Result<(), (&'static str, ClientError)> {

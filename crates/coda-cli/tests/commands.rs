@@ -176,13 +176,12 @@ async fn grant_add_stores_the_grant_through_the_daemon() {
 async fn grant_add_outside_a_git_repository_fails_without_calling_the_daemon() {
     // Arrange
     let dir = short_dir();
-    let plain = dir.path().join("plain");
-    fs::create_dir_all(&plain).unwrap();
+    // A sandbox can mount a .git directory under /tmp.
     let mut ctx = context(dir.path());
     ctx.exe = dir.path().join("no-such-binary");
 
     // Act
-    let outcome = cli(&ctx, &["coda", "grant", "add", "--repo", "plain", "ls"], "").await;
+    let outcome = cli(&ctx, &["coda", "grant", "add", "--repo", "/", "ls"], "").await;
 
     // Assert
     assert_ne!(outcome.code, ExitCode::SUCCESS);
@@ -301,4 +300,62 @@ async fn forced_daemon_restart_replaces_a_daemon_whose_status_fails() {
     assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.err);
     let started = connect_unchecked(&ctx).await.unwrap();
     stop_daemon(&ctx, started).await.unwrap();
+}
+
+#[tokio::test]
+async fn models_lists_configured_endpoints_without_starting_a_daemon() {
+    // Arrange
+    let dir = short_dir();
+    fs::write(dir.path().join("config.toml"),"[providers.openai_compat]\nenabled=true\nmodel='local-model'\nbase_url='http://localhost:11434/v1'").unwrap();
+    let ctx = context(dir.path());
+    // Act
+    let result = cli(&ctx, &["coda", "models"], "").await;
+    // Assert
+    assert!(result.out.contains("local-model"), "{}", result.err);
+}
+
+#[tokio::test]
+async fn models_queries_both_clis_without_submitting_a_turn() {
+    // Arrange
+    let dir = short_dir();
+    let mut config = String::new();
+    for (provider, script) in [
+        (
+            "codex",
+            r#"read -r init
+echo '{"id":1,"result":{}}'
+read -r ready
+read -r list
+echo '{"id":2,"result":{"data":[{"model":"test-codex"}]}}'"#,
+        ),
+        (
+            "claude_code",
+            r#"read -r init
+echo '{"type":"control_response","response":{"request_id":"models","subtype":"success","response":{"models":[{"value":"test-claude"}]}}}'"#,
+        ),
+    ] {
+        let path = dir.path().join(provider);
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'cli 1.0.0'; exit; fi\n{script}\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        config.push_str(&format!(
+            "[providers.{provider}]\nenabled=true\nbinary={path:?}\n"
+        ));
+    }
+    fs::write(dir.path().join("config.toml"), config).unwrap();
+    let ctx = context(dir.path());
+    // Act
+    let result = cli(&ctx, &["coda", "models"], "").await;
+    // Assert
+    assert!(
+        result.out.contains("test-claude") && result.out.contains("test-codex"),
+        "{} {}",
+        result.out,
+        result.err
+    );
 }

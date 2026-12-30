@@ -51,6 +51,7 @@ impl Fixture {
 
     fn launch(&self, verified: &[&str], sandbox: SandboxMode) -> CodexLaunch {
         CodexLaunch {
+            selection: Default::default(),
             binary: coda_testkit::paths::fake_codex_path().unwrap(),
             cwd: self.cwd.path().to_path_buf(),
             session_id: SessionId::new("s-1"),

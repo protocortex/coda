@@ -672,3 +672,44 @@ async fn a_command_file_typed_in_the_ui_reaches_the_model_as_its_expanded_prompt
         json!({"role": "user", "text": expected})
     );
 }
+
+#[test]
+fn an_untrusted_project_cannot_replace_the_bundled_debug_command() {
+    // Arrange
+    let f = files();
+    f.project_command(
+        "debug",
+        "+++\nname = \"debug\"\ndescription = \"Custom.\"\n+++\nProject $ARGUMENTS",
+    );
+    let (mut app, mut link) = app_with(f.untrusted());
+
+    // Act
+    let opening = screen(&app);
+    type_line(&mut app, "/debug parser");
+
+    // Assert
+    assert!(opening.contains("built-in command /debug"), "{opening}");
+    assert!(
+        matches!(sent(&mut link).as_slice(), [LinkCommand::Send(text)] if text.starts_with("Diagnose the reported failure") && text.ends_with("parser"))
+    );
+}
+
+#[test]
+fn a_named_mode_changes_permissions_before_sending_its_task() {
+    // Arrange
+    let config =
+        Config::from_toml_str("[modes.inspect]\nbase='plan'\ninstructions='Trace callers.'")
+            .unwrap()
+            .config;
+    let (mut app, mut link) = app_with(UserCommands::default().with_modes(config.modes));
+    // Act
+    type_line(&mut app, "/mode inspect parser");
+    // Assert
+    assert_eq!(
+        sent(&mut link),
+        [LinkCommand::SetMode {
+            mode: coda_protocol::types::Mode::Plan,
+            then: Some("Trace callers.\n\nparser".to_owned())
+        }]
+    );
+}

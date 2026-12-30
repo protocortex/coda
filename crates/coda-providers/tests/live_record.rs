@@ -297,6 +297,7 @@ async fn record_claude(
     let (shim, sent, received) = claude_shim(out, name, &real);
     let cwd = work_dir(out);
     let mut session = ClaudeSession::spawn(SessionSpec {
+        selection: Default::default(),
         binary: shim,
         cwd: cwd.path().to_path_buf(),
         session_id: SessionId::new("live"),
@@ -401,6 +402,7 @@ async fn claude_write_attempt(out: &Path, name: &str, read_only: bool) -> bool {
     )
     .unwrap();
     let mut session = ClaudeSession::spawn(SessionSpec {
+        selection: Default::default(),
         binary: shim,
         cwd: cwd.path().to_path_buf(),
         session_id: SessionId::new("live"),
@@ -466,6 +468,7 @@ async fn codex_exec_plain_turn_then_resume() {
     );
     let cwd = git_work_dir(&out);
     let mut session = CodexExecSession::new(CodexSpec {
+        selection: Default::default(),
         binary: write_shim(&out, "codex-exec.sh", &script),
         cwd: cwd.path().to_path_buf(),
         session_id: SessionId::new("live"),
@@ -681,6 +684,7 @@ async fn record_app_server(out: &Path, name: &str, run: AppServerRun) {
         CODEX_TURN_BOUND,
         CodexAppServerSession::start(
             AppServerSpec {
+                selection: Default::default(),
                 binary: shim,
                 cwd: cwd.path().to_path_buf(),
                 session_id: SessionId::new("live"),

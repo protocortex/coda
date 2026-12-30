@@ -13,7 +13,7 @@ use coda_protocol::types::{BackendKind, Mode, SessionId, SessionInfo, TurnId};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Paragraph;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::activity::{self, Stage};
@@ -693,6 +693,7 @@ impl App {
     fn run_user_command(&mut self, word: &str, line: &str) {
         let args = line.trim_start().strip_prefix(word).unwrap_or_default();
         match self.user_commands.resolve(word, args) {
+            Resolved::Mode(mode, prompt) => self.change_mode(mode, Some(prompt)),
             Resolved::Prompt(prompt) => self.send_message(&prompt, line),
             Resolved::Refused(reason) => self.chat.push_notice(reason),
             Resolved::Unknown => self
@@ -737,7 +738,46 @@ impl App {
                 self.chat.push_notice(ALREADY_PLANNING.to_owned());
                 return;
             }
+            Command::Plan if !self.user_commands.ability_enabled("plan") => {
+                self.chat
+                    .push_notice("ability `plan` is disabled in config.toml");
+                return;
+            }
             Command::Plan => return self.change_mode(Mode::Plan, None),
+            Command::Ability(name, task) => {
+                if !self.user_commands.ability_enabled(&name) {
+                    self.chat
+                        .push_notice(format!("ability `{name}` is disabled in config.toml"));
+                    return;
+                }
+                if self.turn_running {
+                    self.chat.push_notice(MODE_CHANGE_BUSY.to_owned());
+                    return;
+                }
+                if name == "plan" {
+                    if self.status.mode() == Mode::Plan {
+                        self.chat.push_notice(ALREADY_PLANNING.to_owned());
+                        return;
+                    }
+                    return self.change_mode(Mode::Plan, Some(task));
+                }
+                if name == "implement" {
+                    if self.status.mode() != Mode::Plan {
+                        self.chat.push_notice(NOT_PLANNING.to_owned());
+                        return;
+                    }
+                    let prompt = commands::implement_prompt(self.plan.as_deref());
+                    return self.change_mode(Mode::Default, Some(format!("{prompt}\n\n{task}")));
+                }
+                if !matches!(name.as_str(), "review" | "search" | "verify") {
+                    self.chat.push_notice(format!(
+                        "unknown ability `{name}`; available abilities: plan, implement, review, search, verify"
+                    ));
+                    return;
+                }
+                self.send(LinkCommand::RunAbility { name, task });
+                return;
+            }
             Command::PlanSave(path) => {
                 self.save_plan(&path);
                 return;
@@ -750,9 +790,19 @@ impl App {
                 self.chat.push_notice(NOT_PLANNING.to_owned());
                 return;
             }
+            Command::Implement if !self.user_commands.ability_enabled("implement") => {
+                self.chat
+                    .push_notice("ability `implement` is disabled in config.toml");
+                return;
+            }
             Command::Implement => {
                 let prompt = commands::implement_prompt(self.plan.as_deref());
                 return self.change_mode(Mode::Default, Some(prompt));
+            }
+            Command::Review(_) if !self.user_commands.ability_enabled("review") => {
+                self.chat
+                    .push_notice("ability `review` is disabled in config.toml");
+                return;
             }
             Command::Review(target) => {
                 let typed = format!("/review {target}");
@@ -925,6 +975,8 @@ impl App {
     }
 
     fn render_at(&self, frame: &mut Frame, now: Instant) {
+        let screen = frame.area();
+        frame.buffer_mut().set_style(screen, crate::theme::base());
         let live = self.work_line(now);
         let todo_lines = todos::lines(&self.todos);
         let todo_rows = u16::try_from(todo_lines.len()).unwrap_or(u16::MAX);
@@ -937,7 +989,7 @@ impl App {
             Constraint::Length(1),
         ])
         .areas(frame.area());
-        let block = Block::bordered().title(TITLE);
+        let block = crate::theme::panel(TITLE);
         let transcript = block.inner(body);
         frame.render_widget(block, body);
         self.chat.render(frame, transcript);

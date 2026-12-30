@@ -781,7 +781,7 @@ impl ModelSessions {
     /// send; the limits and spent tokens carry over. When the trust decision
     /// cannot be read, an idle loop is kept as it is for this send, since the
     /// failure says nothing about the files, and only a session with no idle
-    /// loop is built on the built-in agents.
+    /// loop is built on the built-in agents and skills.
     async fn loop_for_send(
         &self,
         record: &SessionRecord,
@@ -795,8 +795,8 @@ impl ModelSessions {
                     warn!(session = %record.id, %error, "the definitions could not be read; keeping the conversation as it is");
                     return Ok(model_loop);
                 }
-                warn!(session = %record.id, %error, "the definitions could not be read; only the built-in agents are offered");
-                Catalog::builtin()
+                warn!(session = %record.id, %error, "the definitions could not be read; only the built-in agents and skills are offered");
+                Catalog::builtin().with_defaults(&self.config.defaults)
             }
         };
         let offer = Offer::of(&catalog);
@@ -943,7 +943,13 @@ impl ModelSessions {
     /// The system prompt, with the rule about untrusted text added when the
     /// session can fetch pages and again when it offers tool server tools.
     fn system_prompt(&self, external: bool) -> String {
-        let mut prompt = SYSTEM_PROMPT.to_owned();
+        let mut prompt = self
+            .config
+            .defaults
+            .system_prompt
+            .as_deref()
+            .unwrap_or(SYSTEM_PROMPT)
+            .to_owned();
         if !self.config.fetch.allow_hosts.is_empty() {
             prompt = format!("{prompt} {}", fetch::UNTRUSTED_RULE);
         }

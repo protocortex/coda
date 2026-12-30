@@ -168,7 +168,7 @@ impl Status {
             line.push_str(" | ");
             line.push_str(&part);
         }
-        frame.render_widget(Paragraph::new(line), area);
+        frame.render_widget(Paragraph::new(line).style(crate::theme::status()), area);
     }
 }
 

@@ -119,6 +119,7 @@ impl Fixture {
 
     fn spec(&self, parent_env: Vec<(OsString, OsString)>) -> SessionSpec {
         SessionSpec {
+            selection: Default::default(),
             binary: coda_testkit::paths::fake_claude_path().unwrap(),
             cwd: self.cwd.path().to_path_buf(),
             session_id: SessionId::new("s-1"),
@@ -1379,4 +1380,27 @@ async fn a_cancel_after_a_steer_stops_the_process_instead_of_keeping_it() {
     // Assert
     assert_eq!(outcome, TurnOutcome::Cancelled);
     assert!(!session.is_reusable());
+}
+
+#[tokio::test]
+async fn a_lean_session_uses_the_selected_model_and_one_custom_prompt() {
+    // Arrange
+    let fixture = Fixture::new();
+    let mut spec = fixture.spec(env(&[]));
+    spec.profile = ClaudeProfile::Lean;
+    spec.selection.model = Some("personal".into());
+    spec.selection.system_prompt = Some("Only review".into());
+    // Act
+    let mut session = ClaudeSession::spawn(spec).unwrap();
+    turn(
+        &mut session,
+        &FixedGate::new(PermissionDecision::Deny),
+        "run ls",
+    )
+    .await;
+    let args = args_of(&fixture);
+    // Assert
+    assert_eq!(flag_value(&args, "--system-prompt"), Some("Only review"));
+    assert_eq!(flag_value(&args, "--model"), Some("personal"));
+    assert_eq!(args.iter().filter(|s| *s == "--system-prompt").count(), 1);
 }

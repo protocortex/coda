@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The agents that ship in the binary, and how files override them.
+//! The definitions that ship in the binary, and how files override them.
 
 use std::fs;
 use std::path::Path;
@@ -33,9 +33,17 @@ const NAMES: [&str; 7] = [
 
 fn agent(name: &str, tools: &str, body: &str) -> String {
     format!(
-        "+++\nname = \"{name}\"\n\
-         description = \"Does {name}. Use when asked. Do not use otherwise.\"\n\
-         tier = \"fast\"\neffort = \"low\"\ntools = [{tools}]\n+++\n{body}\n"
+        "+++
+name = \"{name}\"
+\
+         description = \"Does {name}. Use when asked. Do not use otherwise.\"
+\
+         tier = \"fast\"
+effort = \"low\"
+tools = [{tools}]
++++
+{body}
+"
     )
 }
 
@@ -280,9 +288,17 @@ fn an_untrusted_project_file_leaves_the_built_in_alone() {
 /// A project `reviewer` file with the given tier and effort.
 fn reviewer_file(tier: &str, effort: &str) -> String {
     format!(
-        "+++\nname = \"reviewer\"\n\
-         description = \"Does reviewer. Use when asked. Do not use otherwise.\"\n\
-         tier = \"{tier}\"\neffort = \"{effort}\"\ntools = [\"read\"]\n+++\nProject prompt.\n"
+        "+++
+name = \"reviewer\"
+\
+         description = \"Does reviewer. Use when asked. Do not use otherwise.\"
+\
+         tier = \"{tier}\"
+effort = \"{effort}\"
+tools = [\"read\"]
++++
+Project prompt.
+"
     )
 }
 
@@ -369,4 +385,99 @@ fn a_held_back_project_agent_with_no_agent_of_that_name_overrides_nothing() {
     // Assert
     assert_eq!(catalog.pending().len(), 1);
     assert_eq!(catalog.pending_override("local"), None);
+}
+
+#[test]
+fn bundled_skills_run_as_commands_without_setup() {
+    // Arrange
+    let catalog = Catalog::builtin();
+
+    // Act
+    for name in ["audit", "debug", "handoff", "research"] {
+        let skill = catalog.skill(name).unwrap();
+        let command = catalog.runnable_command(name).unwrap();
+        let prompt = command.def.expand("src/lib.rs $ARGUMENTS").unwrap();
+
+        // Assert
+        assert_eq!(skill.source, Source::Builtin);
+        assert_eq!(command.source, Source::Builtin);
+        assert!(prompt.starts_with(skill.def.body.trim()));
+        assert!(prompt.ends_with("src/lib.rs $ARGUMENTS"));
+        assert_eq!(command.def.expand("").unwrap(), skill.def.body.trim());
+    }
+}
+
+#[test]
+fn an_override_replaces_only_its_own_kind() {
+    // Arrange
+    let home = TempDir::new().unwrap();
+    write(
+        home.path(),
+        "skills/debug.md",
+        "+++
+name = \"debug\"
+description = \"Custom\"
++++
+Trace the parser.",
+    );
+    write(
+        home.path(),
+        "commands/audit.md",
+        "+++
+name = \"audit\"
+description = \"Custom\"
++++
+Inspect dependencies.",
+    );
+
+    // Act
+    let catalog = Catalog::load(home.path(), None);
+
+    // Assert
+    assert_eq!(catalog.skill("debug").unwrap().source, Source::User);
+    assert_eq!(catalog.command("debug").unwrap().source, Source::Builtin);
+    assert_eq!(catalog.skill("audit").unwrap().source, Source::Builtin);
+    assert_eq!(catalog.command("audit").unwrap().source, Source::User);
+}
+
+#[test]
+fn granular_defaults_keep_selected_capabilities() {
+    // Arrange
+    let defaults = coda_config::config::Config::from_toml_str(
+        r#"[defaults]
+agents=false
+skills=false
+commands=false
+[defaults.capabilities]
+review=true
+implement=true
+audit=true"#,
+    )
+    .unwrap()
+    .config
+    .defaults;
+    // Act
+    let catalog = Catalog::builtin().with_defaults(&defaults);
+    // Assert
+    assert_eq!(
+        catalog
+            .agents()
+            .map(|e| e.def.name.as_str())
+            .collect::<Vec<_>>(),
+        ["implementer", "reviewer"]
+    );
+    assert_eq!(
+        catalog
+            .skills()
+            .map(|e| e.def.name.as_str())
+            .collect::<Vec<_>>(),
+        ["audit"]
+    );
+    assert_eq!(
+        catalog
+            .commands()
+            .map(|e| e.def.name.as_str())
+            .collect::<Vec<_>>(),
+        ["audit"]
+    );
 }

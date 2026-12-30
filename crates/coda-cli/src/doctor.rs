@@ -452,8 +452,7 @@ fn check_config(path: &Path) -> (Check, Option<Config>) {
 fn default_session_provider(config: &Config) -> Option<&'static str> {
     match pick_backend(config) {
         BackendKind::Faux => Some(FAUX_KEY),
-        // `pick_backend` never picks the OpenAI-compatible provider: with none
-        // of the others enabled it falls back to Anthropic.
+        BackendKind::OpenaiCompat => Some(coda_providers::registry::OPENAI_COMPAT_KEY),
         BackendKind::Anthropic => Some(ANTHROPIC_KEY),
         _ => None,
     }
@@ -753,24 +752,13 @@ mod tests {
     }
 
     #[test]
-    fn a_config_with_only_the_openai_compatible_provider_still_starts_on_anthropic() {
+    fn an_openai_only_configuration_routes_to_its_own_provider() {
         // Arrange
-        // `coda run` never starts an OpenAI-compatible session: with no other
-        // provider enabled it falls back to Anthropic.
         let only_openai = format!("{OPENAI}{GPT}[routing]\ndeep = \"gpt\"\n");
-
         // Act
         let check = checked(&only_openai);
-
         // Assert
-        assert_eq!(check.status, Status::Warn, "{}", check.detail);
-        assert!(
-            check
-                .detail
-                .contains("default session provider is anthropic"),
-            "{}",
-            check.detail
-        );
+        assert_eq!(check.status, Status::Ok, "{}", check.detail);
     }
 
     #[test]

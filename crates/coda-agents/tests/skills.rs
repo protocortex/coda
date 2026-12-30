@@ -74,10 +74,10 @@ const EDGE_HEADER: &str = "Skill `edge` (user):\n\n";
 #[test]
 fn no_skills_means_no_tool() {
     // Arrange
-    let w = world();
+    let catalog = Catalog::default();
 
     // Act
-    let tool = w.untrusted();
+    let tool = SkillTool::from_catalog(&catalog);
 
     // Assert
     assert!(tool.is_none());
@@ -112,7 +112,10 @@ fn the_index_lists_each_skill_by_name_and_description_and_holds_no_body() {
     assert!(index.contains("- deploy: Ships a release."), "{index}");
     assert!(index.contains("- pdf: Fills in PDF forms."), "{index}");
     assert!(!index.contains("SECRET-BODY"), "{index}");
-    assert_eq!(tool.names(), ["deploy", "pdf"]);
+    assert_eq!(
+        tool.names(),
+        ["audit", "debug", "deploy", "handoff", "pdf", "research"]
+    );
 }
 
 #[test]
@@ -202,7 +205,7 @@ fn a_description_over_the_cap_is_cut_in_the_index_and_kept_on_one_line() {
     let entries: Vec<&str> = tool
         .description()
         .lines()
-        .filter(|line| line.starts_with("- "))
+        .filter(|line| line.starts_with("- wordy: "))
         .collect();
     assert_eq!(entries.len(), 1, "{}", tool.description());
     assert!(entries[0].chars().count() <= "- wordy: ".len() + MAX_INDEX_DESCRIPTION_CHARS + 3);
@@ -306,7 +309,7 @@ fn skills_past_the_index_cap_are_left_out_and_counted() {
         .map(|line| line.len() + 1)
         .sum();
     assert!(list_bytes <= MAX_INDEX_BYTES, "{list_bytes}");
-    let left_out = total - listed;
+    let left_out = total + Catalog::builtin().skills().count() - listed;
     assert!(
         tool.description()
             .contains(&format!("left out of this list: {left_out}")),
@@ -323,14 +326,14 @@ fn the_index_is_an_alphabetical_prefix_so_a_short_skill_never_fills_the_gap_a_lo
     // Arrange
     let w = world();
     let long = "d".repeat(MAX_INDEX_DESCRIPTION_CHARS);
-    // "- long-00: " is 11 bytes, then the description, then a newline.
-    let line = "- long-00: ".len() + MAX_INDEX_DESCRIPTION_CHARS + 1;
+    // "- aaaa-00: " is 11 bytes, then the description, then a newline.
+    let line = "- aaaa-00: ".len() + MAX_INDEX_DESCRIPTION_CHARS + 1;
     let fit = MAX_INDEX_BYTES / line;
     let room_left = MAX_INDEX_BYTES - fit * line;
     let short = "- zz-short: Tiny.\n".len();
     assert!(room_left >= short, "the gap must be big enough to tempt");
     for n in 0..=fit {
-        w.user_skill(&format!("long-{n:02}"), &long, "body");
+        w.user_skill(&format!("aaaa-{n:02}"), &long, "body");
     }
     w.user_skill("zz-short", "Tiny.", "body");
 
@@ -341,12 +344,15 @@ fn the_index_is_an_alphabetical_prefix_so_a_short_skill_never_fills_the_gap_a_lo
     let names = tool.names();
     assert_eq!(names.len(), fit, "{names:?}");
     assert!(
-        names.iter().all(|name| name.starts_with("long-")),
+        names.iter().all(|name| name.starts_with("aaaa-")),
         "{names:?}"
     );
     assert!(load(&tool, "zz-short").is_err());
     assert!(
-        tool.description().contains("left out of this list: 2"),
+        tool.description().contains(&format!(
+            "left out of this list: {}",
+            2 + Catalog::builtin().skills().count()
+        )),
         "{}",
         tool.description()
     );
@@ -400,5 +406,8 @@ fn a_project_skill_edited_after_it_was_trusted_is_not_offered() {
     let catalog = Catalog::load_trusted(&store, w.user.path(), Some(w.repo.path())).unwrap();
 
     // Assert
-    assert!(SkillTool::from_catalog(&catalog).is_none());
+    assert_eq!(
+        SkillTool::from_catalog(&catalog),
+        SkillTool::from_catalog(&Catalog::builtin())
+    );
 }

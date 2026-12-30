@@ -162,6 +162,7 @@ pub enum AppServerError {
 /// What it takes to start a session.
 #[derive(Debug, Clone)]
 pub struct AppServerSpec {
+    pub selection: crate::backend::Selection,
     /// The Codex executable.
     pub binary: PathBuf,
     /// Working directory of the server and of the thread.
@@ -450,13 +451,14 @@ impl CodexAppServerSession {
         let mut resumed = false;
         let mut result = None;
         if let (Some(saved), false) = (&spec.resume_thread, spec.ephemeral) {
-            let params = json!({
+            let mut params = json!({
                 "threadId": saved,
                 "cwd": spec.cwd,
                 "sandbox": spec.sandbox.as_arg(),
                 "approvalPolicy": APPROVAL_POLICY,
                 "excludeTurns": true,
             });
+            spec.selection.apply_thread(&mut params);
             match request(
                 &mut stream,
                 &mut reader,
@@ -479,12 +481,13 @@ impl CodexAppServerSession {
         let (result, method) = if let Some(found) = result {
             found
         } else {
-            let thread = json!({
+            let mut thread = json!({
                 "cwd": spec.cwd,
                 "sandbox": spec.sandbox.as_arg(),
                 "approvalPolicy": APPROVAL_POLICY,
                 "ephemeral": spec.ephemeral,
             });
+            spec.selection.apply_thread(&mut thread);
             let answer =
                 request(&mut stream, &mut reader, &mut next_id, THREAD_START, thread).await?;
             (answer, THREAD_START)

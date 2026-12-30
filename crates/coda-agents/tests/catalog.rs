@@ -261,8 +261,20 @@ fn user_files_load_without_any_project() {
     // Assert
     let from_user = catalog.agents().filter(|e| e.source == Source::User);
     assert_eq!(from_user.count(), 1);
-    assert_eq!(catalog.skills().count(), 1);
-    assert_eq!(catalog.commands().count(), 1);
+    assert_eq!(
+        catalog
+            .skills()
+            .filter(|e| e.source == Source::User)
+            .count(),
+        1
+    );
+    assert_eq!(
+        catalog
+            .commands()
+            .filter(|e| e.source == Source::User)
+            .count(),
+        1
+    );
     assert_eq!(catalog.pending(), []);
 }
 

@@ -121,6 +121,7 @@ pub(crate) async fn probe_account(
         }
         LoginBackend::Codex => {
             let spec = AppServerSpec {
+                selection: Default::default(),
                 binary,
                 cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
                 session_id: SessionId::new(PROBE_SESSION),

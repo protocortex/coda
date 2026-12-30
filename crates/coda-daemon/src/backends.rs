@@ -126,6 +126,7 @@ pub enum StartError {
 /// What it takes to start one Claude Code session.
 #[derive(Debug, Clone)]
 pub struct SessionStart {
+    pub selection: coda_providers::backend::Selection,
     pub binary: PathBuf,
     pub cwd: PathBuf,
     pub session_id: SessionId,
@@ -170,6 +171,7 @@ pub fn claude_env_passthrough(config: &Config) -> Vec<String> {
 pub async fn start_claude_session(start: SessionStart) -> Result<ClaudeSession, StartError> {
     let path = pidfile_path(&start.pidfile_dir, &start.session_id);
     let mut session = ClaudeSession::spawn(SessionSpec {
+        selection: start.selection,
         binary: start.binary.clone(),
         cwd: start.cwd,
         session_id: start.session_id,
@@ -265,6 +267,7 @@ pub async fn resolve_codex_off_worker(
 /// What it takes to start one Codex session.
 #[derive(Debug, Clone)]
 pub struct CodexStart {
+    pub selection: coda_providers::backend::Selection,
     pub settings: CodexSettings,
     pub cwd: PathBuf,
     pub session_id: SessionId,
@@ -295,6 +298,7 @@ pub async fn start_codex_session(start: CodexStart) -> Result<CodexSession, Star
         })
     });
     let launch = CodexLaunch {
+        selection: start.selection,
         binary: start.settings.binary,
         cwd: start.cwd,
         session_id: start.session_id,
@@ -458,6 +462,7 @@ mod tests {
 
     fn start(dir: &tempfile::TempDir, binary: std::path::PathBuf) -> SessionStart {
         SessionStart {
+            selection: Default::default(),
             binary,
             cwd: dir.path().to_path_buf(),
             session_id: SessionId::new("s-1"),
@@ -603,6 +608,7 @@ mod tests {
 
     fn codex_start(dir: &tempfile::TempDir, config: &Config) -> CodexStart {
         CodexStart {
+            selection: Default::default(),
             settings: resolve_codex(config, &[], PATIENT_PROBE).unwrap(),
             cwd: dir.path().to_path_buf(),
             session_id: SessionId::new("s-1"),

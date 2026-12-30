@@ -34,6 +34,8 @@ pub enum Command {
     Status,
     /// Check that a daemon answers.
     Ping,
+    /// List configured API models and query the installed agent CLIs.
+    Models,
     /// Run one prompt to completion.
     ///
     /// Exit codes: 0 turn ended, 1 turn limit, 2 budget used up, 3 context
@@ -376,6 +378,12 @@ pub enum DaemonAction {
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
+    /// Select a provider for this run.
+    #[arg(long, value_enum)]
+    pub backend: Option<BackendArg>,
+    /// Model ID as reported by coda models.
+    #[arg(long)]
+    pub model: Option<String>,
     /// The prompt to run.
     #[arg(long)]
     pub prompt: Option<String>,
@@ -393,9 +401,9 @@ pub struct RunArgs {
     /// run does not touch your checkout. Configure it under `[worktree]`.
     #[arg(long)]
     pub worktree: bool,
-    /// How much autonomy the agent has.
-    #[arg(long, value_enum, default_value_t)]
-    pub mode: ModeArg,
+    /// Use default, plan, accept-edits or a named mode from config.toml.
+    #[arg(long, default_value = "default")]
+    pub mode: String,
     /// Maximum agent turns.
     #[arg(long)]
     pub max_turns: Option<u32>,
@@ -537,6 +545,8 @@ pub struct DescribeArgs {
 /// The backends as typed on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum BackendArg {
+    #[value(alias = "openai_compat")]
+    OpenaiCompat,
     Anthropic,
     ClaudeCode,
     Codex,
@@ -545,6 +555,7 @@ pub enum BackendArg {
 impl From<BackendArg> for BackendKind {
     fn from(arg: BackendArg) -> Self {
         match arg {
+            BackendArg::OpenaiCompat => Self::OpenaiCompat,
             BackendArg::Anthropic => Self::Anthropic,
             BackendArg::ClaudeCode => Self::ClaudeCode,
             BackendArg::Codex => Self::CodexAppServer,
@@ -686,7 +697,7 @@ mod tests {
         };
         assert_eq!(run.prompt.as_deref(), Some("hi"));
         assert_eq!(run.cwd, Some(PathBuf::from("/x")));
-        assert_eq!(run.mode, ModeArg::AcceptEdits);
+        assert_eq!(run.mode, "accept-edits");
         assert_eq!((run.max_turns, run.token_cap), (Some(3), Some(100)));
     }
 

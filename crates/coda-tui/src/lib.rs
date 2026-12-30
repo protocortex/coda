@@ -20,6 +20,7 @@ pub mod picker;
 pub mod sessions;
 pub mod status;
 pub mod terminal;
+mod theme;
 pub mod todos;
 pub mod work;
 
@@ -206,6 +207,13 @@ where
 {
     let (commands, command_rx) = mpsc::unbounded_channel();
     let mut app = App::with_link(commands.clone());
+    let mut config = LinkConfig {
+        hooks_configured: startup.hooks_configured,
+        ..LinkConfig::default()
+    };
+    if let Some(initial) = user_commands.initial {
+        config.backend = initial;
+    }
     app.set_user_commands(user_commands);
     app.set_notify(startup.notify);
     app.set_cache_hint(startup.cache_hint);
@@ -219,10 +227,7 @@ where
         run_link(
             socket_path.to_path_buf(),
             timing,
-            LinkConfig {
-                hooks_configured: startup.hooks_configured,
-                ..LinkConfig::default()
-            },
+            config,
             command_rx,
             sender.clone(),
         )

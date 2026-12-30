@@ -33,6 +33,8 @@ impl std::fmt::Display for Unavailable {
 /// Why a `coda` command failed. The messages are shown to the user as they are.
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
+    #[error("unknown run mode '{0}', use default, plan, accept-edits or a mode from config.toml")]
+    UnknownMode(String),
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error("could not start telemetry: {0}")]
