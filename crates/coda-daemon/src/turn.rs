@@ -677,6 +677,11 @@ impl Turns {
         let pidfile_dir = self.config.pidfile_dir.clone();
         if let (BackendKind::ClaudeCode, Some(binary)) = (record.backend, &self.config.binary) {
             let session = start_claude_session(SessionStart {
+                selection: coda_providers::backend::Selection::resolve(
+                    &self.config.models,
+                    "claude_code",
+                    record.model.clone(),
+                ),
                 binary: binary.clone(),
                 cwd,
                 session_id,
@@ -707,6 +712,11 @@ impl Turns {
             Carried::Nothing
         };
         let session = start_codex_session(CodexStart {
+            selection: coda_providers::backend::Selection::resolve(
+                &self.config.models,
+                "codex",
+                record.model.clone(),
+            ),
             settings,
             cwd,
             session_id,

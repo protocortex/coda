@@ -17,6 +17,7 @@ mod grant;
 mod hooks_cmd;
 mod init;
 mod login;
+mod models;
 mod review;
 mod review_context;
 mod review_issues;
@@ -59,7 +60,11 @@ where
         Err(failure) => {
             // Nowhere left to report a failed write to the error stream.
             let _ = writeln!(io.err, "coda: {failure}");
-            ExitCode::from(exit::FAILURE)
+            ExitCode::from(if matches!(failure, CliError::UnknownMode(_)) {
+                exit::USAGE
+            } else {
+                exit::FAILURE
+            })
         }
     }
 }
@@ -79,6 +84,7 @@ fn report_usage(usage: &clap::Error, io: &mut Io<'_>) -> ExitCode {
 async fn execute(cli: Cli, ctx: &Context, io: &mut Io<'_>) -> Result<ExitCode, CliError> {
     let force = cli.force;
     let done = match cli.command {
+        Some(Command::Models) => return models::list(ctx, io).await,
         Some(Command::Run(args)) => return run::run(ctx, io, force, args).await,
         Some(Command::Doctor(args)) => return doctor::run(ctx, io, args).await,
         Some(Command::Login(args)) => return login::run(ctx, io, args).await,

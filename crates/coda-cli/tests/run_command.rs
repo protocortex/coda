@@ -422,3 +422,78 @@ async fn a_command_and_a_prompt_together_are_a_usage_error() {
     assert_eq!(outcome.code, ExitCode::from(64), "{}", outcome.err);
     assert_eq!(rig.requests(), Vec::<Value>::new());
 }
+
+#[tokio::test]
+async fn a_bundled_command_accepts_a_scope_on_a_fresh_install() {
+    // Arrange
+    let rig = rig();
+
+    // Act
+    let outcome = rig
+        .run(&["--command", "audit", "--args", "src/lib.rs"])
+        .await;
+
+    // Assert
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.err);
+    let requests = rig.requests();
+    let prompt = requests[0]["messages"][0]["text"].as_str().unwrap();
+    assert!(prompt.starts_with("Audit the requested area"));
+    assert!(prompt.ends_with("src/lib.rs"));
+}
+
+fn customize(rig: &Rig, text: &str) {
+    let path = rig.home.path().join("config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{config}\n{text}\n")).unwrap();
+}
+
+#[tokio::test]
+async fn disabling_commands_removes_the_bundled_audit_command() {
+    // Arrange
+    let rig = rig();
+    customize(&rig, "[defaults]\ncommands = false");
+    // Act
+    let outcome = rig.run(&["--command", "audit", "--args", "src"]).await;
+    // Assert
+    assert_ne!(outcome.code, ExitCode::SUCCESS);
+    assert!(rig.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_custom_mode_supplies_instructions_to_a_user_command() {
+    // Arrange
+    let rig = rig();
+    customize(
+        &rig,
+        "[defaults]\ncommands = false\n[modes.inspect]\nbase = 'plan'\ninstructions = 'Trace callers.'",
+    );
+    write(rig.home.path(), "commands/status.md", STATUS);
+    // Act
+    let outcome = rig.run(&["--mode", "inspect", "--command", "status"]).await;
+    // Assert
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.err);
+    assert_eq!(
+        rig.requests()[0]["messages"][0]["text"],
+        "Trace callers.\n\nSummarize the repository."
+    );
+}
+
+#[tokio::test]
+async fn a_personal_prompt_replaces_the_default_in_model_requests() {
+    // Arrange
+    let rig = rig();
+    customize(
+        &rig,
+        "[defaults]\nsystem_prompt = 'Keep it short.'\nskills = false\nagents = false",
+    );
+    // Act
+    let outcome = rig.run(&["--prompt", "hello"]).await;
+    // Assert
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.err);
+    let requests = rig.requests();
+    let system = requests[0]["system"].as_str().unwrap();
+    assert!(
+        system.contains("Keep it short.") && !system.contains("You are Coda"),
+        "{system}"
+    );
+}

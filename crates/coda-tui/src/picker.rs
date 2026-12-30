@@ -16,7 +16,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 
 use crate::permission::sanitize_line;
 use crate::status::backend_name;
@@ -251,7 +251,7 @@ impl Picker {
         }
         frame.render_widget(Clear, area);
         frame.render_widget(
-            Paragraph::new(lines).block(Block::bordered().title(TITLE)),
+            Paragraph::new(lines).block(crate::theme::panel(TITLE)),
             area,
         );
     }

@@ -6,20 +6,20 @@
 
 use std::cell::Cell;
 
+use aekit::tui::PaletteExt;
 use coda_protocol::methods::SessionDiffResult;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 
 use crate::permission::sanitize;
 
 const TAB_STOP: &str = "    ";
 const CUT_NOTE: &str = "(the diff was cut because it is too large to show in full)";
-const NO_PATCH_NOTE: &str =
-    "(no diff text: the change is too large to show; the files are listed above in the title)";
+const NO_PATCH_NOTE: &str = "(no diff text available)";
 const SEARCH_PROMPT: &str = "/";
 const NO_MATCH: &str = "no match";
 const PAGE_FALLBACK_ROWS: usize = 20;
@@ -73,6 +73,14 @@ impl DiffView {
             .collect();
         if result.patch.is_empty() {
             lines.push(NO_PATCH_NOTE.to_owned());
+            lines.extend(result.files.iter().map(|file| {
+                let path = crate::permission::sanitize_line(&file.path);
+                if file.binary {
+                    format!("binary  {path}")
+                } else {
+                    format!("+{} -{}  {path}", file.added, file.deleted)
+                }
+            }));
         }
         if result.truncated && !result.patch.is_empty() {
             lines.push(CUT_NOTE.to_owned());
@@ -216,14 +224,15 @@ impl DiffView {
     }
 
     fn style_of(&self, at: usize, line: &str) -> Style {
+        let p = &*crate::theme::PALETTE;
         let base = if HEAD_PREFIXES.iter().any(|head| line.starts_with(head)) {
             Style::default().add_modifier(Modifier::BOLD)
         } else if line.starts_with("@@") {
-            Style::default().fg(Color::Cyan)
+            Style::default().fg(p.color(p.hi))
         } else if line.starts_with('+') {
-            Style::default().fg(Color::Green)
+            Style::default().fg(p.color(p.live))
         } else if line.starts_with('-') {
-            Style::default().fg(Color::Red)
+            Style::default().fg(p.color(p.error))
         } else {
             Style::default()
         };
@@ -239,7 +248,7 @@ impl DiffView {
             return;
         }
         frame.render_widget(Clear, screen);
-        let block = Block::bordered().title(self.title.as_str());
+        let block = crate::theme::panel(self.title.as_str());
         let inner = block.inner(screen);
         frame.render_widget(block, screen);
         if inner.height == 0 || inner.width == 0 {
@@ -363,13 +372,14 @@ mod tests {
 
         // Assert
         let color_of = |row: u16| buffer[(1, row)].fg;
-        assert_eq!(color_of(5), Color::Cyan, "hunk header");
-        assert_eq!(color_of(6), Color::Red, "removed line");
-        assert_eq!(color_of(7), Color::Green, "added line");
+        let p = &*crate::theme::PALETTE;
+        assert_eq!(color_of(5), p.color(p.hi), "hunk header");
+        assert_eq!(color_of(6), p.color(p.error), "removed line");
+        assert_eq!(color_of(7), p.color(p.live), "added line");
         assert_eq!(
             color_of(1),
-            Color::Reset,
-            "file header is bold, not colored"
+            p.color(p.fg),
+            "file header uses the foreground"
         );
     }
 
@@ -515,6 +525,7 @@ mod tests {
             "{cut_shown}"
         );
         assert!(none_shown.contains("no diff text"), "{none_shown}");
+        assert!(none_shown.contains("b.txt"), "{none_shown}");
     }
 
     #[test]

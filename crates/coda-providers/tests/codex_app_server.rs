@@ -110,6 +110,7 @@ impl Fixture {
 
     fn spec(&self, verified: &[&str], parent_env: &[(&str, &str)]) -> AppServerSpec {
         AppServerSpec {
+            selection: Default::default(),
             binary: coda_testkit::paths::fake_codex_path().unwrap(),
             cwd: self.cwd.path().to_path_buf(),
             session_id: SessionId::new("s-1"),

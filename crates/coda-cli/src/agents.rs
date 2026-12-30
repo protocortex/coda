@@ -167,10 +167,11 @@ pub(crate) fn command_prompt(def: &CommandDef, name: &str, args: &str) -> Result
 /// Loads the definitions with the stored trust decision for `repo`. No
 /// database yet means no decision, and none is created just to read.
 fn load_catalog(ctx: &Context, repo: Option<&Path>) -> Result<Catalog, CliError> {
+    let defaults = crate::daemon_cmd::load_config(&ctx.dirs)?.defaults;
     let data_dir = ctx.dirs.data_dir();
     if fs::metadata(data_dir.join(DB_FILE_NAME)).is_err() {
-        return Ok(Catalog::load(ctx.dirs.base(), repo));
+        return Ok(Catalog::load(ctx.dirs.base(), repo).with_defaults(&defaults));
     }
     let store = Store::open(&data_dir)?;
-    Ok(Catalog::load_trusted(&store, ctx.dirs.base(), repo)?)
+    Ok(Catalog::load_trusted(&store, ctx.dirs.base(), repo)?.with_defaults(&defaults))
 }

@@ -14,6 +14,7 @@ pub mod codex_app_server;
 pub mod codex_exec;
 mod codex_limits;
 pub mod detect;
+pub mod discovery;
 pub mod emit;
 pub mod faux;
 pub mod gate;

@@ -57,7 +57,8 @@ async fn list_names_the_built_in_agents_and_a_user_file_of_the_same_name_replace
     let outcome = cli(&ctx, &["coda", "agents", "list"], "").await;
 
     // Assert
-    let expected: Vec<String> = Catalog::builtin()
+    let builtins = Catalog::builtin();
+    let expected: Vec<String> = builtins
         .agents()
         .map(|entry| {
             let source = if entry.def.name == "reviewer" {
@@ -67,6 +68,16 @@ async fn list_names_the_built_in_agents_and_a_user_file_of_the_same_name_replace
             };
             format!("agent {} ({source})", entry.def.name)
         })
+        .chain(
+            builtins
+                .skills()
+                .map(|e| format!("skill {} (built-in)", e.def.name)),
+        )
+        .chain(
+            builtins
+                .commands()
+                .map(|e| format!("command {} (built-in)", e.def.name)),
+        )
         .collect();
     let lines: Vec<&str> = outcome.out.lines().collect();
     assert_eq!(lines, expected);
@@ -230,7 +241,9 @@ async fn editing_or_adding_a_project_file_withdraws_trust_until_trusted_again() 
 async fn trust_outside_a_git_repository_fails() {
     // Arrange
     let dir = short_dir();
-    let ctx = context(dir.path());
+    let mut ctx = context(dir.path());
+    // Some sandboxes mount a .git directory under /tmp.
+    ctx.cwd = Path::new("/").to_path_buf();
 
     // Act
     let outcome = cli(&ctx, &["coda", "agents", "trust"], "").await;
@@ -267,4 +280,24 @@ fn the_binary_lint_exits_non_zero_on_a_bad_file_and_zero_on_a_good_one() {
     assert!(good.status.success());
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("tier"));
+}
+
+#[tokio::test]
+async fn disabling_bundled_agents_keeps_personal_definitions() {
+    // Arrange
+    let dir = repo();
+    write(
+        dir.path(),
+        "config.toml",
+        "[defaults]\nagents=false\nskills=false",
+    );
+    write(dir.path(), "agents/scout.md", GOOD_AGENT);
+    let ctx = context(dir.path());
+    // Act
+    let outcome = cli(&ctx, &["coda", "agents", "list"], "").await;
+    // Assert
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.err);
+    assert!(outcome.out.contains("scout"));
+    assert!(!outcome.out.contains("reviewer"));
+    assert!(!outcome.out.contains("skill audit"));
 }

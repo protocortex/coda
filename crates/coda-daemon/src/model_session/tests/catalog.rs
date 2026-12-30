@@ -424,7 +424,7 @@ async fn a_held_back_project_file_that_shadows_the_agent_that_ran_is_noted_in_th
 }
 
 #[tokio::test]
-async fn a_store_that_cannot_give_the_trust_decision_leaves_only_the_built_in_agents() {
+async fn a_store_that_cannot_give_the_trust_decision_leaves_only_the_built_in_definitions() {
     // Arrange
     let (logs, _guard) = install();
     let script = [task_call("t1", "scout"), text_turn("parent done")];
@@ -445,7 +445,9 @@ async fn a_store_that_cannot_give_the_trust_decision_leaves_only_the_built_in_ag
     let listed = schema_of(&lines[0], "task")["description"].to_string();
     assert!(listed.contains("- explore: "), "{listed}");
     assert!(!listed.contains("- scout: "), "{listed}");
-    assert!(!lines[0]["tools"].to_string().contains("skill"));
+    let skills = schema_of(&lines[0], "skill")["description"].to_string();
+    assert!(skills.contains("- debug: "), "{skills}");
+    assert!(!skills.contains("- pdf: "), "{skills}");
     let refusal = &tool_results(&lines[1])[0];
     assert_eq!(refusal["is_error"], true);
     assert!(

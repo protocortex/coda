@@ -146,6 +146,7 @@ pub enum TurnOutcome {
 /// What it takes to start a session.
 #[derive(Debug, Clone)]
 pub struct SessionSpec {
+    pub selection: crate::backend::Selection,
     /// The Claude Code executable.
     pub binary: PathBuf,
     /// Working directory of the child and base for relative tool paths.
@@ -235,7 +236,18 @@ impl ClaudeSession {
     pub fn spawn(spec: SessionSpec) -> Result<Self, AdapterError> {
         let mut command = Command::new(&spec.binary);
         command.args(CLAUDE_FLAGS);
-        command.args(profile_args(spec.profile));
+        let mut flags = profile_args(spec.profile);
+        if let Some(prompt) = &spec.selection.system_prompt {
+            if let Some(index) = flags.iter().position(|v| v == SYSTEM_PROMPT_FLAG) {
+                flags[index + 1].clone_from(prompt);
+            } else {
+                flags.extend([SYSTEM_PROMPT_FLAG.to_owned(), prompt.clone()]);
+            }
+        }
+        command.args(flags);
+        if let Some(model) = &spec.selection.model {
+            command.args(["--model", model.as_str()]);
+        }
         if let Some(resume) = &spec.resume {
             command.args([RESUME_FLAG, resume]);
         }

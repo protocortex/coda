@@ -117,6 +117,7 @@ pub fn seeded_prompt(history: &str, text: &str) -> String {
 /// What it takes to start a Codex session.
 #[derive(Debug, Clone)]
 pub struct CodexLaunch {
+    pub selection: crate::backend::Selection,
     /// The Codex executable.
     pub binary: PathBuf,
     /// Working directory of the child.
@@ -182,6 +183,7 @@ impl CodexSession {
     ) -> Result<Self, CodexSessionError> {
         info!(step = "start_app_server", "starting the Codex app-server");
         let spec = AppServerSpec {
+            selection: launch.selection.clone(),
             binary: launch.binary.clone(),
             cwd: launch.cwd.clone(),
             session_id: launch.session_id.clone(),
@@ -231,6 +233,7 @@ impl CodexSession {
     fn fall_back(launch: CodexLaunch, on_spawn: Option<SpawnHook>, reason: &str) -> Self {
         warn!(step = "fall_back_to_exec", reason = %reason, "using Codex exec in the read-only sandbox");
         let mut exec = CodexExecSession::new(CodexSpec {
+            selection: launch.selection,
             binary: launch.binary,
             cwd: launch.cwd,
             session_id: launch.session_id.clone(),

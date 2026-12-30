@@ -297,7 +297,7 @@ async fn the_model_is_sent_the_skill_index_and_only_the_names_it_may_load() {
     assert!(index.contains("- pdf: Fills in PDF forms.\n"), "{index}");
     assert_eq!(
         trusted["input_schema"]["properties"]["name"]["enum"],
-        json!(["local", "pdf"])
+        json!(["audit", "debug", "handoff", "local", "pdf", "research"])
     );
     let revoked = schema_of(&lines[1], "skill");
     let index = revoked["description"].as_str().unwrap();
@@ -305,7 +305,7 @@ async fn the_model_is_sent_the_skill_index_and_only_the_names_it_may_load() {
     assert!(index.contains("- pdf: Fills in PDF forms.\n"), "{index}");
     assert_eq!(
         revoked["input_schema"]["properties"]["name"]["enum"],
-        json!(["pdf"])
+        json!(["audit", "debug", "handoff", "pdf", "research"])
     );
 }
 

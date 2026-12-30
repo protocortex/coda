@@ -300,12 +300,42 @@ impl Catalog {
         Self::load_with(user_dir, project_root, Admit::Everything).problems
     }
 
-    /// Only the agents that ship in the binary.
+    /// Only the definitions that ship in the binary.
     #[must_use]
     pub fn builtin() -> Self {
         let mut catalog = Self::default();
         catalog.absorb(builtin::snapshot(), Source::Builtin);
         catalog
+    }
+
+    /// Apply capability toggles to bundled definitions. Custom user and project
+    /// definitions keep their normal precedence and trust behavior.
+    #[must_use]
+    pub fn with_defaults(mut self, defaults: &coda_config::config::Defaults) -> Self {
+        let enabled = |kind: Kind, name: &str, group: bool| {
+            let ability = match (kind, name) {
+                (Kind::Agent, "implementer") => Some("implement"),
+                (Kind::Agent, "reviewer") => Some("review"),
+                (Kind::Agent, "verifier") => Some("verify"),
+                (Kind::Agent, "explore") => Some("search"),
+                (Kind::Skill, "audit") | (Kind::Command, "audit") => Some("audit"),
+                _ => None,
+            };
+            ability
+                .and_then(|name| defaults.capabilities.get(name))
+                .copied()
+                .unwrap_or(group)
+        };
+        self.agents.retain(|name, entry| {
+            entry.source != Source::Builtin || enabled(Kind::Agent, name, defaults.agents)
+        });
+        self.skills.retain(|name, entry| {
+            entry.source != Source::Builtin || enabled(Kind::Skill, name, defaults.skills)
+        });
+        self.commands.retain(|name, entry| {
+            entry.source != Source::Builtin || enabled(Kind::Command, name, defaults.commands)
+        });
+        self
     }
 
     fn load_with(user_dir: &Path, project_root: Option<&Path>, admit: Admit<'_>) -> Self {

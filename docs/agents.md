@@ -12,6 +12,12 @@ Definitions are markdown files. The frontmatter is TOML (not YAML), between a `+
 
 A file is at most 64 KiB, must be a regular file (a symlink is refused, and so is a symlinked `.coda` folder or `agents`, `skills` or `commands` subfolder), and its `name` must equal its file name without `.md`. Names use lowercase letters, digits and hyphens. A leading byte order mark is ignored, and CRLF line endings are accepted.
 
+## Bring your own definitions
+
+Copy each definition into the matching user folder above. For example, put a skill named `triage` in `skills/triage.md`. Convert other formats to the TOML header and Markdown body shown below. Run `coda agents lint` to check the files and `coda agents list` to see which versions are active. Restart the TUI to refresh its slash commands.
+
+A matching name replaces a bundled definition. To start with just your own definitions, [disable the bundled groups](config.md#personal-defaults-and-modes). Project definitions still require trust.
+
 ## Agent
 
 ```
@@ -35,15 +41,30 @@ You review diffs. Report findings only.
 
 A `model` key is an error: an agent file never names a model id.
 
+## Bundled workflows
+
+Coda includes four workflows inspired by [Amplified Engineer skills](https://github.com/AmplifiedEngineer/skills). No installation or project files are needed.
+
+| TUI example | What the prompt asks for |
+| --- | --- |
+| `/audit crates/coda-store` | Inspect a workflow read-only and rank findings with evidence and gaps |
+| `/debug parser fails on empty input` | Reproduce the symptom and isolate its cause |
+| `/research compare the two cache backends` | Compare alternatives using source references |
+| `/handoff retry work` | Summarize progress, checks and the next action in chat |
+
+Use `/help` or `coda agents list` to see the active definitions. From the shell, run `coda run --command debug --args "parser fails on empty input"`. The scope is optional. The command sends the instructions and arguments as a prompt to your configured backend. These prompts grant no permissions. For enforced read-only operation, use plan mode.
+
+Each workflow ships as both a command and a skill. Model-API sessions can request the skill body on demand. User and trusted project files override each kind separately. For example, `commands/debug.md` replaces the explicit command and `skills/debug.md` replaces the model's skill. Neither changes the other.
+
 ## Skill
 
 Frontmatter: `name`, `description`. The body is the instructions.
 
-A model-API session (Anthropic, OpenAI-compatible) that has any skill gets one extra tool, `skill`. The tool's description is an index with one line per skill, `- name: description`, and its only argument is the name of a skill from that index. The model sees the names and descriptions in every request and pays for nothing else. A body enters the conversation only when the model calls `skill` for it, as that call's result. An unused skill's body is never sent to the provider.
+A model-API session (Anthropic, OpenAI-compatible) that has any skill gets one extra tool, `skill`. The tool's description is an index with one line per skill, `- name: description`, and its only argument is the name of a skill from that index. The model sees the names and descriptions in every request and pays for nothing else. A body enters the conversation only when the model calls `skill` for it, as that call's result. The index omits all bodies. Explicit commands send their expanded prompt directly.
 
-A tool call, not an index in the system prompt, carries the load for three reasons. The model needs a way to ask for a body, and a file read cannot be it, because the file tools are confined to the workspace and a user skill lives outside it. The one place a body is returned is also the one place the size cap and the trust check apply. And a session with no skills gets no extra tool and no extra prompt text.
+A tool call, not an index in the system prompt, carries the load for three reasons. The model needs a way to ask for a body, and a file read cannot be it, because the file tools are confined to the workspace and a user skill lives outside it. The one place a body is returned is also the one place the size cap and the trust check apply.
 
-The caps are fixed, in bytes or characters: the index lists at most 4 KiB of entries, in alphabetical order, with each description cut to 200 characters on one line, and says how many skills it left out (those cannot be loaded). A body longer than 32 KiB is cut and says so. That cap is the only one: the session's compaction of long tool results (above 16 KiB) leaves a skill body alone, so the model gets the instructions whole. A session with no skills has no `skill` tool.
+The caps are fixed, in bytes or characters: the index lists at most 4 KiB of entries, in alphabetical order, with each description cut to 200 characters on one line, and says how many skills it left out (those cannot be loaded). A body longer than 32 KiB is cut and says so. That cap is the only one: the session's compaction of long tool results (above 16 KiB) leaves a skill body alone, so the model gets the instructions whole.
 
 The skills and agents are read again once at every send. The daemon holds the store only to read the trust decision, and reads the files after, so a large folder does not keep other users of the store waiting. The skill index and the agent list of one send come from the same read. When the skills, the agents or the trust decision changed since the session's last send, for example you ran `coda agents trust --revoke`, edited a project skill or agent, or added a skill, the session's conversation is rebuilt from its stored history with the new index and agent list before the model is called. A skill that is gone is no longer in the index and a call for it is refused, and the same holds for the first send after a daemon restart. A skill body the session already loaded stays in its history after a revoke, and only new loads are refused. A rebuild keeps the tokens the session already spent, so it does not reset the session's token budget. The same holds after the daemon drops an idle conversation to make room, which keeps the send limits too (for the 64 most recently dropped sessions, and until the session is closed), and after a daemon restart, when the spent tokens are the sum of the session's stored usage. When nothing changed, the conversation is kept as it is. A skipped definition file is logged once when a conversation is built, and again only when the number of skipped files changes. The tool needs no permission prompt: it reads only definitions already admitted for the session.
 
@@ -101,7 +122,7 @@ To change one, write a file with the same name. A user file in `<CODA_HOME>/agen
 
 ## Precedence and trust
 
-Built-in agents load first, then user files, then project files. A user file with the same name replaces the built-in definition. A project file with the same name replaces the description and prompt of the definition below it, built-in or user. For an agent, the tier and effort below it stay, and the project's `tools` list can only narrow the one below it: a tool the earlier definition lacks is ignored and reported, and so is a tier or effort that differs from the one below. A project-only agent keeps its own tier, effort and `tools`.
+Bundled definitions load first, then user files, then project files. A user file with the same name replaces the built-in definition. A project file with the same name replaces the description and prompt of the definition below it, built-in or user. For an agent, the tier and effort below it stay, and the project's `tools` list can only narrow the one below it: a tool the earlier definition lacks is ignored and reported, and so is a tier or effort that differs from the one below. A project-only agent keeps its own tier, effort and `tools`.
 
 Project files are untrusted prompt input. Until you trust the repository they are listed as pending and are never used, and nothing from them is used.
 

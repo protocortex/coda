@@ -5,14 +5,17 @@
 use std::collections::BTreeMap;
 
 use coda_agents::{Catalog, CommandDef, CommandLookupError, Kind, Source};
-use coda_protocol::types::SessionId;
+use coda_config::config::{ModeBase, RunMode};
+use coda_protocol::types::{Mode, SessionId};
+
+const MODE_COMMAND: &str = "mode";
 
 use crate::permission::sanitize;
 
 const SLASH: char = '/';
 const PLAN_SAVE: &str = "save";
 /// The commands the UI itself runs. They win over a command file of the same name.
-const COMMANDS: [&str; 13] = [
+const COMMANDS: [&str; 14] = [
     "sessions",
     "diff",
     "limits",
@@ -22,13 +25,14 @@ const COMMANDS: [&str; 13] = [
     "model",
     "backend",
     "plan",
+    "ability",
     "implement",
     "review",
     "help",
     "quit",
 ];
 /// The built-in commands as `/help` lists them.
-const BUILT_IN_HELP: &str = "Built-in commands: /sessions or Ctrl+K, /new, /resume <id>, /model <alias>, /backend [name], /plan [save <path>], /implement, /diff, /review [target], /limits, /resume-at-reset [on|off], /help, /quit";
+const BUILT_IN_HELP: &str = "Built-in commands: /sessions or Ctrl+K, /new, /resume <id>, /model <alias>, /backend [name], /plan [save <path>], /ability <name> <task>, /implement, /diff, /review [target], /limits, /resume-at-reset [on|off], /help, /quit";
 
 /// A command the user can type instead of a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +49,8 @@ pub enum Command {
     Backend(Option<String>),
     /// Make the session read-only, so the agent can only plan.
     Plan,
+    /// Run a built-in Coda ability with its intended safeguards.
+    Ability(String, String),
     /// Write the plan the agent made to a file.
     PlanSave(String),
     /// Leave plan mode and tell the agent to carry the plan out.
@@ -76,7 +82,7 @@ pub fn implement_prompt(plan: Option<&str>) -> String {
     }
 }
 
-/// The message `/review` sends: it hands `target` to the `reviewer` agent through the
+/// The message `/review` sends: it hands `target` to the `reviewer` ability through the
 /// `task` tool. The reviewer cannot run commands, so the message asks for the change to
 /// be put in its prompt.
 #[must_use]
@@ -101,6 +107,10 @@ pub enum CommandError {
     Unknown(String),
     #[error("/resume needs a session id; list them with /sessions")]
     MissingSessionId,
+    #[error("/ability needs a name and task, for example `/ability review check the diff`")]
+    MissingAbility,
+    #[error("/ability needs a task after the ability name")]
+    MissingAbilityTask,
     #[error("/model needs a model alias; define aliases under [models.<alias>] in the config")]
     MissingModel,
     #[error("/plan save needs a file path")]
@@ -158,6 +168,18 @@ pub fn parse(line: &str) -> Result<Option<Command>, CommandError> {
             parse_plan(rest)?
         }
         "implement" => Command::Implement,
+        "ability" => {
+            let ability = words.next().ok_or(CommandError::MissingAbility)?.to_owned();
+            let task = line.trim().strip_prefix(word).unwrap_or_default().trim();
+            let Some(task) = task.strip_prefix(&ability) else {
+                return Err(CommandError::MissingAbilityTask);
+            };
+            let task = task.trim();
+            if task.is_empty() {
+                return Err(CommandError::MissingAbilityTask);
+            }
+            Command::Ability(ability, task.to_owned())
+        }
         "diff" => Command::Diff,
         "limits" => Command::Limits,
         "resume-at-reset" => match words.next() {
@@ -213,6 +235,7 @@ pub struct UserCommand {
 /// What typing a word that is not a built-in command comes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolved {
+    Mode(Mode, String),
     /// The prompt to send in place of the typed line.
     Prompt(String),
     /// The command exists but cannot run; the reason is for the user.
@@ -227,7 +250,7 @@ const RESTART_NOTE: &str = "then restart the UI";
 
 /// The commands from command files, as the UI offers them.
 ///
-/// Only user commands and project commands the user trusted can run. A project
+/// Bundled, user and trusted project commands can run. A project
 /// command that waits for trust is listed as pending and never runs. A command
 /// whose name is a built-in is ignored, because the built-in wins. What a name
 /// comes to is decided once, by [`Catalog::runnable_command`], when the UI
@@ -235,6 +258,10 @@ const RESTART_NOTE: &str = "then restart the UI";
 /// after a restart.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserCommands {
+    pub(crate) initial: Option<coda_protocol::types::BackendKind>,
+    pub(crate) abilities: BTreeMap<String, bool>,
+    models: Vec<String>,
+    modes: BTreeMap<String, RunMode>,
     /// Each command file name that is not a built-in: the command, or why it
     /// cannot run.
     named: BTreeMap<String, Result<UserCommand, CommandLookupError>>,
@@ -242,13 +269,65 @@ pub struct UserCommands {
     shadowed: Vec<(String, Source)>,
     /// Says that definition files were skipped, when some were.
     skipped: Option<String>,
-    /// Names of user commands that a project file waiting for trust would replace.
-    replaceable: Vec<String>,
+    /// Commands a project file waiting for trust would replace.
+    replaceable: Vec<(String, Source)>,
     /// Why the command files could not be read, when they could not.
     warning: Option<String>,
 }
 
 impl UserCommands {
+    #[must_use]
+    pub fn with_models(
+        mut self,
+        initial: coda_protocol::types::BackendKind,
+        models: Vec<String>,
+    ) -> Self {
+        self.initial = Some(initial);
+        self.models = models.into_iter().map(|line| sanitize(&line).0).collect();
+        self
+    }
+
+    #[must_use]
+    pub fn with_abilities(mut self, abilities: BTreeMap<String, bool>) -> Self {
+        self.abilities = abilities;
+        self
+    }
+
+    pub(crate) fn ability_enabled(&self, name: &str) -> bool {
+        self.abilities.get(name).copied().unwrap_or(true)
+    }
+
+    pub(crate) fn model_lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.models.iter().cloned()
+    }
+
+    /// Keep an existing command file named mode usable.
+    #[must_use]
+    pub fn with_modes(mut self, modes: BTreeMap<String, RunMode>) -> Self {
+        if !self.named.contains_key(MODE_COMMAND) {
+            self.modes = modes;
+        }
+        self
+    }
+
+    fn resolve_mode(&self, args: &str) -> Resolved {
+        let Some((name, task)) = args.trim().split_once(char::is_whitespace) else {
+            return Resolved::Refused("Use /mode <name> <task>. See /help for modes.".to_owned());
+        };
+        let Some(custom) = self.modes.get(name) else {
+            return Resolved::Refused("Unknown mode. See /help for modes.".to_owned());
+        };
+        let mode = match custom.base {
+            ModeBase::Default => Mode::Default,
+            ModeBase::Plan => Mode::Plan,
+            ModeBase::AcceptEdits => Mode::AcceptEdits,
+        };
+        Resolved::Mode(
+            mode,
+            format!("{}\n\n{}", custom.instructions, task.trim_start()),
+        )
+    }
+
     /// No command files, because reading them failed for `reason`. The UI
     /// starts with its built-ins and shows `reason` as a warning.
     #[must_use]
@@ -275,12 +354,14 @@ impl UserCommands {
             .filter(|pending| pending.kind == Kind::Command)
             .filter_map(|pending| pending.name())
             .collect();
-        // A trusted project file replaces a user command of its name, so the
-        // user command runs only until the user trusts the project.
         commands.replaceable = waiting
             .iter()
-            .filter(|name| !COMMANDS.contains(name) && catalog.command(name).is_some())
-            .map(|name| (*name).to_owned())
+            .filter(|name| !COMMANDS.contains(name))
+            .filter_map(|name| {
+                catalog
+                    .command(name)
+                    .map(|entry| ((*name).to_owned(), entry.source))
+            })
             .collect();
         let waiting = waiting
             .into_iter()
@@ -341,13 +422,15 @@ impl UserCommands {
     #[must_use]
     pub fn startup_notices(&self) -> Vec<String> {
         let warning = self.warning.iter().map(|text| sanitize(text).0);
-        let replaceable = self.replaceable.iter().map(|name| {
+        let replaceable = self.replaceable.iter().map(|(name, source)| {
+            let current = if *source == Source::Builtin { "the built-in" } else { "your user" };
             let name = sanitize(name).0;
             format!(
-                "a project file for {SLASH}{name} waits for trust; after `coda agents trust` and a restart it replaces your user command {SLASH}{name}"
+                "a project file for {SLASH}{name} waits for trust; after `coda agents trust` and a restart it replaces {current} command {SLASH}{name}"
             )
         });
         warning
+            .chain(self.model_lines())
             .chain(self.skipped.clone())
             .chain(replaceable)
             .chain(self.clash_notices())
@@ -358,6 +441,13 @@ impl UserCommands {
     #[must_use]
     pub fn help_lines(&self) -> Vec<String> {
         let mut lines = vec![BUILT_IN_HELP.to_owned()];
+        if !self.models.is_empty() {
+            lines.push("Choose a model in a new session with /backend provider:model".to_owned());
+            lines.extend(self.model_lines());
+        }
+        for (name, mode) in &self.modes {
+            lines.push(format!("/mode {name} <task> ({:?})", mode.base));
+        }
         let runnable = self
             .named
             .iter()
@@ -367,8 +457,7 @@ impl UserCommands {
                 .def
                 .argument_hint
                 .as_deref()
-                .map(|hint| format!(" {}", sanitize(hint).0))
-                .unwrap_or_default();
+                .map_or_else(String::new, |hint| format!(" {}", sanitize(hint).0));
             lines.push(format!(
                 "{SLASH}{name}{hint}: {} ({})",
                 sanitize(&command.def.description).0,
@@ -396,6 +485,9 @@ impl UserCommands {
         let Some(name) = word.strip_prefix(SLASH) else {
             return Resolved::Unknown;
         };
+        if name == MODE_COMMAND && !self.modes.is_empty() {
+            return self.resolve_mode(args);
+        }
         match self.named.get(name) {
             Some(Ok(command)) => match command.def.expand(args) {
                 Ok(prompt) => Resolved::Prompt(prompt),
@@ -452,6 +544,21 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn ability_command_keeps_name_and_complete_task() {
+        assert_eq!(
+            parse("/ability search find the parser and explain callers").unwrap(),
+            Some(Command::Ability(
+                "search".to_owned(),
+                "find the parser and explain callers".to_owned()
+            ))
+        );
+        assert_eq!(
+            parse("/ability search").unwrap_err(),
+            CommandError::MissingAbilityTask
+        );
     }
 
     #[test]

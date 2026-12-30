@@ -10,6 +10,43 @@ use coda_protocol::types::BackendKind;
 
 use crate::detect::{DEFAULT_PROBE_TIMEOUT, DetectRequest, DetectedBinary, Detection, detect};
 
+/// Effective settings for one delegated session.
+#[derive(Clone, Default)]
+pub struct Selection {
+    pub model: Option<String>,
+    pub system_prompt: Option<String>,
+}
+
+impl std::fmt::Debug for Selection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Selection")
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Selection {
+    #[must_use]
+    pub fn resolve(config: &Config, key: &str, model: Option<String>) -> Self {
+        let provider = config.providers.get(key);
+        Self {
+            model: model.or_else(|| provider.and_then(|p| p.model.clone())),
+            system_prompt: provider
+                .and_then(|p| p.system_prompt.clone())
+                .or_else(|| config.defaults.system_prompt.clone()),
+        }
+    }
+
+    pub(crate) fn apply_thread(&self, params: &mut serde_json::Value) {
+        if let Some(model) = &self.model {
+            params["model"] = model.clone().into();
+        }
+        if let Some(prompt) = &self.system_prompt {
+            params["baseInstructions"] = prompt.clone().into();
+        }
+    }
+}
+
 /// Claude Code versions verified to work; extended by `verified_versions` in config.
 pub const VERIFIED_CLAUDE_CODE_VERSIONS: &[&str] = &["2.1.292", "2.1.296"];
 

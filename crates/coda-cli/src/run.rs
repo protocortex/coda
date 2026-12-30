@@ -105,6 +105,24 @@ pub async fn run(
     force: bool,
     args: RunArgs,
 ) -> Result<ExitCode, CliError> {
+    use coda_config::config::ModeBase;
+    let (mode, instructions) = match args.mode.as_str() {
+        "default" => (Mode::Default, None),
+        "plan" => (Mode::Plan, None),
+        "accept-edits" => (Mode::AcceptEdits, None),
+        name => {
+            let custom = load_config(&ctx.dirs)?
+                .modes
+                .remove(name)
+                .ok_or_else(|| CliError::UnknownMode(name.to_owned()))?;
+            let mode = match custom.base {
+                ModeBase::Default => Mode::Default,
+                ModeBase::Plan => Mode::Plan,
+                ModeBase::AcceptEdits => Mode::AcceptEdits,
+            };
+            (mode, Some(custom.instructions))
+        }
+    };
     info!(step = "read_prompt", "reading the prompt");
     let cwd = session_cwd(&ctx.cwd, args.cwd)?;
     let prompt = match args.command {
@@ -118,13 +136,16 @@ pub async fn run(
         None => read_prompt(io, args.prompt)?,
     };
     let job = Job {
-        prompt,
+        prompt: match instructions {
+            Some(prefix) => format!("{prefix}\n\n{prompt}"),
+            None => prompt,
+        },
         cwd,
         worktree: args.worktree,
-        backend: None,
-        model: None,
+        backend: args.backend.map(Into::into),
+        model: args.model,
         agent: None,
-        mode: args.mode.into(),
+        mode,
         max_turns: args.max_turns,
         token_cap: args.token_cap,
     };
@@ -434,6 +455,8 @@ pub(crate) fn pick_backend(config: &Config) -> BackendKind {
         BackendKind::ClaudeCode
     } else if enabled(CODEX_KEY) {
         BackendKind::CodexAppServer
+    } else if enabled("openai_compat") && !enabled("anthropic") {
+        BackendKind::OpenaiCompat
     } else {
         BackendKind::Anthropic
     }
@@ -656,6 +679,10 @@ mod tests {
 
     #[test]
     fn the_backend_is_faux_then_claude_code_then_codex_then_anthropic() {
+        assert_eq!(
+            pick("[providers.openai_compat]\nenabled=true"),
+            BackendKind::OpenaiCompat
+        );
         // Arrange
         let faux = "[providers.faux]\nenabled = true\n";
         let claude = "[providers.claude_code]\nenabled = true\n";

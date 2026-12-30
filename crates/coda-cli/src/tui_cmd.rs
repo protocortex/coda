@@ -57,7 +57,12 @@ pub async fn open(ctx: &Context, io: &mut Io<'_>, force: bool) -> Result<(), Cli
         },
     };
     info!(?startup, "opening the terminal UI");
-    let commands = file_commands(ctx);
+    let models = crate::models::catalog(&config).await;
+    let initial = crate::run::pick_backend(&config);
+    let commands = file_commands(ctx)
+        .with_modes(config.modes)
+        .with_models(initial, models)
+        .with_abilities(config.defaults.capabilities);
     let socket = ctx.dirs.socket_path();
     (ctx.launch_tui)(&socket, ctx.timing, startup, commands).await?;
     Ok(())

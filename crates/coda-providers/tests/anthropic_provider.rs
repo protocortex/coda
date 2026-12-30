@@ -1015,3 +1015,24 @@ async fn dropping_the_stream_closes_the_connection() {
 async fn a_recorded_real_stream_replays_to_the_expected_events() {
     unimplemented!("parked until a real stream is recorded");
 }
+
+#[tokio::test]
+async fn bearer_credentials_replace_the_anthropic_key_header() {
+    // Arrange
+    let mock = start(vec![sse(&text_stream(&["ok"]))]);
+    let config = ProviderConfig {
+        bearer_token_env: Some(KEY_ENV.to_owned()),
+        ..ProviderConfig::default()
+    };
+    let provider = AnthropicProvider::from_config(&config, options(&mock), secret_env).unwrap();
+    // Act
+    let result = collect(&provider, request(), WAIT).await;
+    // Assert
+    assert_eq!(result.error, None);
+    let requests = mock.requests.lock().unwrap();
+    assert_eq!(requests[0].header("x-api-key"), None);
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some(format!("Bearer {SECRET}").as_str())
+    );
+}

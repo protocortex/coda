@@ -144,10 +144,36 @@ pub(crate) fn load_config(dirs: &Dirs) -> Result<Config, CliError> {
             Ok(parsed.config)
         }
         Err(ConfigError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            Ok(Config::default())
+            Ok(installed_defaults())
         }
         Err(e) => Err(e.into()),
     }
+}
+
+/// An explicit config always wins, including an empty or disabled provider list.
+fn installed_defaults() -> Config {
+    use crate::cli::LoginBackend;
+    use std::os::unix::fs::PermissionsExt;
+    let mut config = Config::default();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for backend in [LoginBackend::ClaudeCode, LoginBackend::Codex] {
+        let binary = std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(backend.backend().binary_name()))
+            .find(|file| {
+                file.metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            });
+        if binary.is_some() {
+            let provider = config
+                .providers
+                .entry(backend.key().to_owned())
+                .or_default();
+            provider.enabled = true;
+            provider.binary = binary;
+        }
+    }
+    config
 }
 
 /// The effective uid, read from a file this process just created.

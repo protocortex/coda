@@ -81,6 +81,7 @@ struct Inner<S, C> {
     client: reqwest::Client,
     url: String,
     key: KeySource,
+    header: &'static str,
     settings: RequestSettings,
     timing: Timing,
     watch: IdleWatch<S, C>,
@@ -98,10 +99,31 @@ impl AnthropicProvider<TokioSleeper, SystemClock> {
         options: AnthropicOptions,
         env: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
     ) -> Result<Self, ProviderError> {
-        let name = config.api_key_env.as_deref().ok_or_else(|| {
-            fatal("the Anthropic provider needs api_key_env to name its key variable")
-        })?;
-        let provider = Self::new(options, name, env, TokioSleeper, SystemClock)?;
+        let provider = match (&config.api_key_env, &config.bearer_token_env) {
+            (Some(name), None) => Self::new(options, name, env, TokioSleeper, SystemClock)?,
+            (None, Some(name)) => {
+                let mut provider = Self::new(
+                    options,
+                    name,
+                    move |key| {
+                        env(key)
+                            .filter(|v| !v.trim().is_empty())
+                            .map(|v| format!("Bearer {v}"))
+                    },
+                    TokioSleeper,
+                    SystemClock,
+                )?;
+                Arc::get_mut(&mut provider.inner)
+                    .expect("new provider has one owner")
+                    .header = "authorization";
+                provider
+            }
+            _ => {
+                return Err(fatal(
+                    "the Anthropic provider needs exactly one of api_key_env or bearer_token_env",
+                ));
+            }
+        };
         key_header(&provider.inner.key)?;
         Ok(provider)
     }
@@ -130,6 +152,7 @@ impl<S: Sleeper + 'static, C: Clock + 'static> AnthropicProvider<S, C> {
                 client,
                 url,
                 key: KeySource::new(key_env, env),
+                header: KEY_HEADER,
                 settings: options.settings,
                 timing: options.timing,
                 watch: IdleWatch::new(sleeper, clock, options.timing.idle_timeout),
@@ -219,7 +242,7 @@ impl<S: Sleeper, C: Clock> Inner<S, C> {
         let pending = self
             .client
             .post(&self.url)
-            .header(KEY_HEADER, key_header)
+            .header(self.header, key_header)
             .header(VERSION_HEADER, API_VERSION)
             .header(CONTENT_TYPE, "application/json")
             .body(body.to_vec())

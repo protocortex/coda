@@ -10,7 +10,7 @@ use coda_protocol::types::{PermissionDecision, RequestId, SessionId};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 use serde_json::Value;
 use unicode_width::UnicodeWidthChar;
 
@@ -125,21 +125,21 @@ impl PermissionPrompt {
             (Some(shown), cut)
         });
         let mut options_cut = false;
-        let options = params
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|listed| {
-                listed
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|option| {
-                        let (shown, cut) = sanitize(option);
-                        options_cut |= cut;
-                        shown
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let options =
+            params
+                .get("options")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |listed| {
+                    listed
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|option| {
+                            let (shown, cut) = sanitize(option);
+                            options_cut |= cut;
+                            shown
+                        })
+                        .collect()
+                });
         let reason = text("reason")
             .map(sanitize_line)
             .filter(|reason| !reason.is_empty());
@@ -434,7 +434,7 @@ impl Overlay {
         let area = screen.centered(Constraint::Length(width), Constraint::Length(height));
         frame.render_widget(Clear, area);
         frame.render_widget(
-            Paragraph::new(body.join("\n")).block(Block::bordered().title(TITLE)),
+            Paragraph::new(body.join("\n")).block(crate::theme::panel(TITLE)),
             area,
         );
     }

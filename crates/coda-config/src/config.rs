@@ -226,6 +226,10 @@ pub struct ProviderConfig {
     pub binary: Option<PathBuf>,
     /// Name of the environment variable holding the API key.
     pub api_key_env: Option<String>,
+    /// Override the global prompt for a delegated CLI.
+    pub system_prompt: Option<String>,
+    /// Use Authorization instead of x-api-key on an Anthropic endpoint.
+    pub bearer_token_env: Option<String>,
     /// Extra environment variables forwarded to the backend process.
     pub env_passthrough: Vec<String>,
     /// What a Claude Code session keeps of its own setup; `claude_code` only.
@@ -269,6 +273,8 @@ impl Default for ProviderConfig {
             enabled: false,
             binary: None,
             api_key_env: None,
+            system_prompt: None,
+            bearer_token_env: None,
             env_passthrough: Vec::new(),
             profile: ClaudeProfile::default(),
             verified_versions: Vec::new(),
@@ -316,10 +322,55 @@ pub struct TelemetryConfig {
     pub capture_content: bool,
 }
 
+/// User choices for the definitions and prompt shipped with Coda.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Defaults {
+    /// Enable bundled agents unless a capability is disabled.
+    pub agents: bool,
+    /// Enable bundled skills unless a capability is disabled.
+    pub skills: bool,
+    /// Enable bundled commands unless a capability is disabled.
+    pub commands: bool,
+    /// Capability toggles, such as plan, implement, audit, and review.
+    pub capabilities: BTreeMap<String, bool>,
+    pub system_prompt: Option<String>,
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        Self {
+            agents: true,
+            skills: true,
+            commands: true,
+            capabilities: BTreeMap::new(),
+            system_prompt: None,
+        }
+    }
+}
+
+/// A custom run mode inherits one existing permission policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModeBase {
+    Default,
+    Plan,
+    AcceptEdits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunMode {
+    pub base: ModeBase,
+    pub instructions: String,
+}
+
 /// The whole configuration; every field has a default.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub defaults: Defaults,
+    pub modes: BTreeMap<String, RunMode>,
     /// Permission policy.
     pub permissions: Permissions,
     /// Maximum agent turns per run.
@@ -371,6 +422,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            defaults: Defaults::default(),
+            modes: BTreeMap::new(),
             permissions: Permissions::default(),
             max_turns: DEFAULT_MAX_TURNS,
             token_cap: DEFAULT_TOKEN_CAP,
@@ -424,6 +477,21 @@ impl Config {
         let mut unknown_keys = Vec::new();
         let config: Self =
             serde_ignored::deserialize(value, |path| unknown_keys.push(path.to_string()))?;
+        for (name, mode) in &config.modes {
+            if matches!(name.as_str(), "default" | "accept-edits" | "plan")
+                || name.is_empty()
+                || name.starts_with('-')
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                || mode.instructions.trim().is_empty()
+            {
+                return Err(ConfigError::InvalidValue {
+                    path: format!("modes.{name}"),
+                    allowed: "an unused mode name of letters, digits, underscores or internal hyphens and nonempty instructions".to_owned(),
+                });
+            }
+        }
         config.check_sandboxes()?;
         config.check_env_passthrough()?;
         config.check_output_limits()?;
@@ -1040,6 +1108,17 @@ fn check_command(path: &str, command: &[String]) -> Result<(), ConfigError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mode_name_must_work_as_one_cli_and_ui_argument() {
+        // Arrange
+        for name in ["plan", "accept-edits", "default", "two words", "-help", ""] {
+            let text = format!("[modes.'{name}']\nbase='default'\ninstructions='Inspect.'");
+            // Act
+            let result = Config::from_toml_str(&text);
+            // Assert
+            assert!(result.is_err(), "{name}");
+        }
+    }
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 

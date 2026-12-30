@@ -39,6 +39,37 @@ Keep the path short. A Unix socket path is limited to 104 bytes on macOS.
 
 When one model reply holds several calls to read-only tools (`read`, `grep`, `list` and the `code_*` tools), they run at the same time, up to `max_parallel_tools` at once. A call to any other tool, such as `edit`, `write` or `bash`, never overlaps another call: it waits for the read-only calls before it and runs alone. Permission prompts and `pre_tool` hooks still go one call at a time, in the order the model wrote them, but for a run of read-only calls all of them come before the first call starts, so a `pre_tool` hook of a later call does not see what the `post_tool` hook of an earlier call did. `post_tool` hooks run in call order as each call finishes. A cancel stops the prompts for the calls not yet asked. Results are stored in that same order, so a replayed session reads the same.
 
+## Personal defaults and modes
+
+Use the following in your own `config.toml`. Omit any switch to keep that group enabled.
+
+```toml
+[defaults]
+agents = false
+skills = false
+commands = false
+[defaults.capabilities]
+review = true
+implement = true
+audit = true
+system_prompt = """
+You maintain a Rust library. Check local evidence before making claims.
+Include a regression test for each fix.
+"""
+
+[modes.inspect]
+base = "plan"
+instructions = "Trace callers and summarize the effects of a change."
+```
+
+The group switches enable bundled agents, skills and commands and default to true. `[defaults.capabilities]` turns named abilities on or off regardless of those group switches. For example, the configuration above disables the bundled groups, then keeps the review and implementation abilities plus audit skill and command. Current ability keys are `plan`, `implement`, `review`, `verify`, `search` and `audit`. A capability key takes precedence over a group switch for the built-in definitions that provide that ability. Personal and trusted project definitions continue to load.
+
+The optional `system_prompt` replaces the opening instructions for Coda's own model sessions. Use an empty string to remove them. Rules for untrusted data from web pages and external tools still apply. Delegated CLI backends and child agents have their own instructions. Restart the daemon and reopen the UI after changing the configuration.
+
+Run `coda run --mode inspect --prompt "Check the parser"` or type `/mode inspect Check the parser` in an active TUI session that supports mode changes. The mode prepends its instructions to this task. In the TUI the base permission level stays active until changed. The UI lists configured modes in `/help`. An existing command file named `mode` takes precedence in the UI.
+
+Choose a unique name using letters, digits, hyphens or underscores. The reserved names `default`, `plan` and `accept-edits` are the available base levels. Choose `plan` for read-only work. This level also denies the `skill` tool in headless runs. Use `default` for a mode that loads skill bodies. The instructions cannot grant permissions.
+
 ## `[permissions]`
 
 | Key | Type | Default | Notes |
@@ -54,7 +85,8 @@ One section per backend. The names Coda uses are `claude_code`, `codex`, `anthro
 | --- | --- | --- | --- |
 | `enabled` | boolean | `false` | Whether the backend may be used. Every backend is off until you turn it on. |
 | `binary` | string (path) | unset | Path of the backend program. When unset, Coda searches the `PATH`. Used by `claude_code` and `codex`. |
-| `api_key_env` | string | unset | Name of the environment variable that holds the API key. The anthropic provider requires it. Coda stores only the name. |
+| `api_key_env` | string | unset | Name of the environment variable that holds the API key. The anthropic provider requires it unless `bearer_token_env` is set. Coda stores only the name. |
+| `bearer_token_env` | string | unset | Anthropic protocol gateways that use `Authorization: Bearer`. Mutually exclusive with `api_key_env`. |
 | `env_passthrough` | array of strings | `[]` | Extra environment variable names a `claude_code` session may inherit, on top of the built-in list (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `TMPDIR`, `TZ`). Only names go in the file, never values; the value is read from the environment of the process that starts the session, and a name that is not set adds nothing. A name must be letters, digits and underscores and may not start with a digit, or the config is refused naming `providers.<name>.env_passthrough` (the check covers every provider section, though only `claude_code` uses the list). `CLAUDECODE` is never passed, even when listed. Listing `ANTHROPIC_API_KEY` is the opt-in to an API key: `claude` then bills API rates instead of your subscription, Coda logs a warning when it starts such a session, the session's `account` event reports `api_key` billing, and `coda doctor` and `coda login` show it with the same environment. Coda hands the variable to the unmodified `claude` as it is and does not inspect, log or store the value. Not used by the other backends yet. |
 | `profile` | string | `"project"` | How much of Claude Code's own setup a `claude_code` session keeps: `"full"` (Claude Code as it starts alone), `"project"` (project settings only, no extra MCP servers or skills) or `"lean"` (a short Coda prompt, a short tool list, no settings). The last two skip your user settings, so hooks and allow rules there do not apply; use `"full"` to keep them. Any other value is an error that names `providers.<name>.profile`. The flags, sizes and what happens when `claude` rejects one are in [claude-profiles.md](claude-profiles.md). Used by `claude_code`. |
 | `verified_versions` | array of strings | `[]` | Backend versions you have checked. They are added to the versions built in for each backend: `claude_code` has `2.1.292` and `2.1.296` built in and `codex` has `0.163.0`. |
@@ -601,6 +633,8 @@ model = "claude-sonnet-5-5"
 enabled = true
 base_url = "http://localhost:11434/v1"
 api_key_env = "LOCAL_LLM_KEY"
+# OpenRouter works with the same OpenAI-compatible adapter.
+# base_url = "https://openrouter.ai/api/v1"
 
 [providers.faux]
 enabled = true

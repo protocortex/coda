@@ -142,6 +142,7 @@ async fn run_profile(profile: ClaudeProfile) -> ProfileRun {
     let cwd = tempfile::tempdir().unwrap();
     let (binary, received) = shim(dir.path(), &find_claude());
     let mut session = ClaudeSession::spawn(SessionSpec {
+        selection: Default::default(),
         binary,
         cwd: cwd.path().to_path_buf(),
         session_id: SessionId::new("probe"),
@@ -617,6 +618,7 @@ async fn the_login_commands_exist_and_the_probes_read_the_installed_logins() {
     );
 
     let spec = AppServerSpec {
+        selection: Default::default(),
         binary: codex,
         cwd: std::env::current_dir().unwrap(),
         session_id: SessionId::new("live-login"),

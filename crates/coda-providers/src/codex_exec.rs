@@ -165,6 +165,7 @@ pub enum CodexError {
 /// What it takes to start a session.
 #[derive(Debug, Clone)]
 pub struct CodexSpec {
+    pub selection: crate::backend::Selection,
     /// The Codex executable.
     pub binary: PathBuf,
     /// Working directory of the child.
@@ -496,6 +497,15 @@ impl CodexExecSession {
     fn spawn(&mut self) -> Result<(ChildStdin, ChildStdout), CodexError> {
         let mut command = Command::new(&self.spec.binary);
         command.args(EXEC_ARGS).arg(self.spec.sandbox.as_arg());
+        if let Some(model) = &self.spec.selection.model {
+            command.arg(format!("--model={model}"));
+        }
+        if let Some(prompt) = &self.spec.selection.system_prompt {
+            command.arg("-c").arg(format!(
+                "base_instructions={}",
+                serde_json::Value::String(prompt.clone())
+            ));
+        }
         if let Some(thread_id) = &self.backend_session_id {
             if !is_valid_thread_id(thread_id) {
                 return Err(CodexError::InvalidThreadId);
@@ -730,6 +740,7 @@ mod tests {
         let control = serde_json::json!({"pid_path": pid_path}).to_string();
         std::fs::write(cwd.path().join("fake-codex-control.json"), control).unwrap();
         let mut session = CodexExecSession::new(CodexSpec {
+            selection: Default::default(),
             binary: coda_testkit::paths::fake_codex_path().unwrap(),
             cwd: cwd.path().to_path_buf(),
             session_id: SessionId::new("s-1"),

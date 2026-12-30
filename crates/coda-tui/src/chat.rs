@@ -7,17 +7,22 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::theme::PALETTE;
+use aekit::tui::{PaletteExt, markdown};
 use coda_protocol::events::{AccountBilling, Event};
 use coda_protocol::types::TurnId;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::text::Line;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::errors::{ErrorText, provider_error, summarize, usage_limit_text};
 use crate::work::Fold;
+
+type Rows = Arc<[Line<'static>]>;
 
 const USER_PREFIX: &str = "you: ";
 const NOTICE_PREFIX: &str = "! ";
@@ -71,6 +76,30 @@ impl Entry {
         }
     }
 
+    fn render_rows(&self, width: usize) -> Vec<Line<'static>> {
+        if width == 0 {
+            return Vec::new();
+        }
+        let p = &*PALETTE;
+        let ink = match self {
+            Self::Assistant { text, .. } => {
+                if let Some(lines) = reply_lines(text, width) {
+                    return lines;
+                }
+                p.fg
+            }
+            Self::User(_) => p.hi,
+            Self::Notice(_) | Self::Fold { .. } => p.inactive,
+            Self::Warning(_) => p.warn,
+            Self::Error { .. } => p.error,
+        };
+        let style = Style::default().fg(p.color(ink));
+        wrap_rows(&self.display(), width)
+            .into_iter()
+            .map(|row| Line::styled(row, style))
+            .collect()
+    }
+
     fn display(&self) -> String {
         match self {
             Self::User(text) => format!("{USER_PREFIX}{text}"),
@@ -111,11 +140,28 @@ impl Entry {
     }
 }
 
+fn reply_lines(text: &str, width: usize) -> Option<Vec<Line<'static>>> {
+    let rows = markdown::rows(text, width);
+    if rows.is_empty() {
+        return None;
+    }
+    rows.into_iter()
+        .map(|row| {
+            let spans = row
+                .into_iter()
+                .map(|(kind, part)| Span::styled(part, markdown::style(kind, &PALETTE)));
+            let line = Line::from(spans.collect::<Vec<_>>());
+            // A table or indented code block can be wider than a narrow pane.
+            (line.width() <= width).then_some(line)
+        })
+        .collect()
+}
+
 /// An entry with its rows wrapped for one width, kept until either changes.
 #[derive(Debug)]
 struct Slot {
     entry: Entry,
-    wrapped: RefCell<Option<(usize, Arc<[String]>)>>,
+    wrapped: RefCell<Option<(usize, Rows)>>,
 }
 
 impl Slot {
@@ -126,13 +172,13 @@ impl Slot {
         }
     }
 
-    fn rows(&self, width: usize, wraps: &Cell<usize>) -> Arc<[String]> {
+    fn rows(&self, width: usize, wraps: &Cell<usize>) -> Rows {
         let mut cache = self.wrapped.borrow_mut();
         match &*cache {
             Some((cached, rows)) if *cached == width => Arc::clone(rows),
             _ => {
                 wraps.set(wraps.get() + 1);
-                let rows: Arc<[String]> = wrap_rows(&self.entry.display(), width).into();
+                let rows: Rows = self.entry.render_rows(width).into();
                 *cache = Some((width, Arc::clone(&rows)));
                 rows
             }
@@ -339,12 +385,15 @@ impl Chat {
     pub fn render(&self, frame: &mut Frame, area: Rect) {
         let width = usize::from(area.width);
         let height = usize::from(area.height);
-        let marker: Arc<[String]> = if self.dropped {
-            wrap_rows(DROPPED_MARKER, width).into()
+        let marker: Rows = if self.dropped {
+            wrap_rows(DROPPED_MARKER, width)
+                .into_iter()
+                .map(Line::raw)
+                .collect()
         } else {
             Arc::default()
         };
-        let blocks: Vec<Arc<[String]>> = std::iter::once(marker)
+        let blocks: Vec<Rows> = std::iter::once(marker)
             .chain(
                 self.entries
                     .iter()
@@ -366,7 +415,7 @@ impl Chat {
             .flat_map(|block| block.iter())
             .skip(top)
             .take(height)
-            .map(|row| Line::raw(row.as_str()))
+            .cloned()
             .collect();
         frame.render_widget(Paragraph::new(lines), area);
     }
@@ -994,5 +1043,21 @@ mod tests {
         for (width, height) in sizes {
             let _ = draw(&chat, width, height);
         }
+    }
+    #[test]
+    fn streamed_markdown_changes_only_the_reply() {
+        // Arrange
+        let mut chat = Chat::new();
+        chat.push_user("**literal**");
+        chat.apply(&delta("t", "**hel"));
+        let _ = draw(&chat, 40, HEIGHT);
+
+        // Act
+        chat.apply(&delta("t", "lo**"));
+
+        // Assert
+        let shown = draw(&chat, 40, HEIGHT);
+        assert!(shown.contains("you: **literal**"));
+        assert!(shown.contains("hello") && !shown.contains("**hello**"));
     }
 }
