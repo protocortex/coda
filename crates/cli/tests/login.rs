@@ -169,6 +169,7 @@ async fn a_login_that_fails_or_changes_nothing_is_a_failure() {
 async fn a_backend_that_is_not_enabled_cannot_log_in() {
     // Arrange
     let home = short_dir();
+    fs::write(home.path().join("config.toml"), "").unwrap();
 
     // Act
     let outcome = cli(

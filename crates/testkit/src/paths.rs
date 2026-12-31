@@ -110,9 +110,18 @@ fn stable_artifact(executable: &Path, bin_name: &str) -> Result<PathBuf, BuildEr
         .ok_or(BuildError::NoArtifact)?
         .join("deps");
     let prefix = format!("{}-", bin_name.replace('-', "_"));
-    let entries = std::fs::read_dir(&deps).map_err(|source| {
-        BuildError::Failed(format!("cannot list {}: {source}", deps.display()))
-    })?;
+    let entries = match std::fs::read_dir(&deps) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            return stable_copy(executable, bin_name, &deps);
+        }
+        Err(source) => {
+            return Err(BuildError::Failed(format!(
+                "cannot list {}: {source}",
+                deps.display()
+            )));
+        }
+    };
     let candidates: Vec<_> = entries
         .filter_map(Result::ok)
         .filter(|entry| {
@@ -140,7 +149,23 @@ fn stable_artifact(executable: &Path, bin_name: &str) -> Result<PathBuf, BuildEr
                 .max_by_key(|(meta, _)| meta.modified().ok())
         })
         .map(|(_, path)| path.clone())
-        .ok_or(BuildError::NoArtifact)
+        .map_or_else(|| stable_copy(executable, bin_name, &deps), Ok)
+}
+
+fn stable_copy(executable: &Path, bin_name: &str, deps: &Path) -> Result<PathBuf, BuildError> {
+    std::fs::create_dir_all(deps).map_err(|source| {
+        BuildError::Failed(format!("cannot create {}: {source}", deps.display()))
+    })?;
+    let name = format!(
+        "coda-stable-{}-{}",
+        bin_name.replace('-', "_"),
+        std::process::id()
+    );
+    let path = deps.join(name);
+    std::fs::copy(executable, &path).map_err(|source| {
+        BuildError::Failed(format!("cannot copy {}: {source}", executable.display()))
+    })?;
+    Ok(path)
 }
 
 /// Runs the fresh binary until it starts cleanly.
@@ -267,6 +292,23 @@ mod tests {
         // Assert
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(chosen.unwrap(), deps.join("fake_claude-old"));
+    }
+
+    #[test]
+    fn a_build_without_hashed_artifacts_gets_a_stable_copy() {
+        // Arrange
+        let dir = std::env::temp_dir().join(format!("unhashed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let executable = dir.join("fake-tool-server");
+        std::fs::write(&executable, b"binary").unwrap();
+
+        // Act
+        let chosen = stable_artifact(&executable, "fake-tool-server").unwrap();
+
+        // Assert
+        assert_ne!(chosen, executable);
+        assert_eq!(std::fs::read(&chosen).unwrap(), b"binary");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

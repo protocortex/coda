@@ -73,6 +73,7 @@ fn launch_note(base: &Path) -> Option<String> {
 async fn bare_coda_on_a_terminal_starts_the_daemon_and_runs_the_tui() {
     // Arrange
     let dir = short_dir();
+    fs::write(Dirs::from_base(dir.path()).config_file(), "").unwrap();
     let _stop = StopDaemon::new(dir.path());
     let mut ctx = context(dir.path());
     ctx.is_tty = true;
