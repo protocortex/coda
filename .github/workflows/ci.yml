@@ -45,10 +45,7 @@ jobs:
           persist-credentials: false
       - run: rustup show
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
-        with:
-          tool: cargo-nextest
-      - run: cargo nextest run --workspace
+      - run: cargo test --workspace -j 1 -- --test-threads=1
       - name: No test left a daemon running
         if: ${{ !cancelled() }}
         run: bash scripts/check-leaked-daemons.sh
@@ -64,10 +61,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
         with:
-          tool: cargo-nextest,cargo-llvm-cov
+          tool: cargo-llvm-cov
       - run: >-
-          cargo llvm-cov nextest --workspace --summary-only
-          --fail-under-lines "$COVERAGE_MIN_LINES"
+          cargo llvm-cov --workspace --summary-only
+          --fail-under-lines "$COVERAGE_MIN_LINES" -j 1
+          -- --test-threads=1
 
   deny:
     runs-on: ubuntu-latest

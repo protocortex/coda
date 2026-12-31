@@ -24,7 +24,7 @@ variable named by `--api-key-env`, or `ANTHROPIC_API_KEY` with the
 
 ## Regression run in CI
 
-`crates/cli/tests/selfhost.rs` runs on every `cargo nextest run`. It copies
+`crates/cli/tests/selfhost.rs` runs on every `cargo test --workspace`. It copies
 the repository to a temporary directory, replays a scripted faux provider
 through the real `coda run` and daemon, and asserts the exact resulting
 `main.rs` and `tests/version.rs` against the pinned edits in
@@ -36,7 +36,7 @@ The verifier's cargo builds into `target/selfhost` (or
 `$CARGO_TARGET_DIR/selfhost`), so the `coda` binary other tests run is not
 overwritten. It uses two build jobs and drops the outer `RUSTFLAGS` and
 coverage variables, so a `cargo llvm-cov` run does not instrument it. The two
-building tests run alone (`.config/nextest.toml`).
+building tests run sequentially in CI.
 
 ## Live run
 

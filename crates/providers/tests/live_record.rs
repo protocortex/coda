@@ -7,7 +7,7 @@
 //! ```sh
 //! mkdir /tmp/cdlive   # keep it short: the app-server socket path has a limit
 //! CODA_LIVE_TESTS=1 CODA_LIVE_OUT=/tmp/cdlive \
-//!   cargo nextest run -p coda-providers --test live_record --run-ignored only
+//!   cargo test -p coda-providers --test live_record -- --ignored --test-threads=1
 //! ```
 //!
 //! Each test writes `<name>.raw.jsonl` into `CODA_LIVE_OUT`. Raw files hold paths

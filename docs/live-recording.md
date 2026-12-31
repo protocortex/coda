@@ -55,8 +55,8 @@ the others under the same switch, and the Claude one writes no fixture.
 `claude`. Run them after every `claude` upgrade:
 
 ```sh
-CODA_LIVE_TESTS=1 cargo nextest run -p coda-providers --test live_probes \
-  --run-ignored only --test-threads 1
+CODA_LIVE_TESTS=1 cargo test -p coda-providers --test live_probes \
+  -- --ignored --test-threads=1
 ```
 
 They use the login of whoever runs them, the unmodified binary, the same cleared

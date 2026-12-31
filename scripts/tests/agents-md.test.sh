@@ -20,7 +20,7 @@ while IFS= read -r path; do
   fi
 done < <(grep -oE "$PATH_PATTERN" "$RULES" | sort -u)
 
-for command in "cargo fmt --check" "cargo clippy --workspace --all-targets -- -D warnings" "cargo nextest run --workspace"; do
+for command in "cargo fmt --check" "cargo clippy --workspace --all-targets -- -D warnings" "cargo test --workspace -j 1 -- --test-threads=1"; do
   if ! grep -qF "$command" "$ROOT/.github/workflows/ci.yml"; then
     echo "FAIL: CI no longer runs '$command'"
     failures=$((failures + 1))

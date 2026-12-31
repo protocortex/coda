@@ -18,8 +18,8 @@ cd "$(dirname "$0")/.."
 raw="$(mktemp -d /tmp/cdlive.XXXXXX)"
 [ "${KEEP_RAW:-}" = 1 ] || trap 'rm -rf "$raw"' EXIT
 
-CODA_LIVE_OUT="$raw" cargo nextest run -p coda-providers --test live_record \
-  --run-ignored only --no-fail-fast </dev/null
+CODA_LIVE_OUT="$raw" cargo test -p coda-providers --test live_record \
+  -- --ignored --test-threads=1 </dev/null
 cargo build --quiet -p coda-selfhost
 scrubber="${CARGO_TARGET_DIR:-target}/debug/coda-selfhost"
 

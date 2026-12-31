@@ -59,12 +59,12 @@ Run the checks CI runs, from the repository root:
 ```sh
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo nextest run --workspace
+cargo test --workspace -j 1 -- --test-threads=1
 bash scripts/check-spdx.sh
 bash scripts/check-conflict-markers.sh
 ```
 
-`cargo test --workspace` works too if you do not have nextest. See [docs/ci.md](docs/ci.md) for each job and script.
+See [docs/ci.md](docs/ci.md) for each job and script.
 
 ## Tests
 

@@ -12,8 +12,8 @@
 //! `#[ignore]` and also needs `CODA_LIVE_TESTS=1`; CI never runs them.
 //!
 //! ```sh
-//! CODA_LIVE_TESTS=1 cargo nextest run -p coda-providers --test live_probes \
-//!   --run-ignored only --test-threads 1
+//! CODA_LIVE_TESTS=1 cargo test -p coda-providers --test live_probes \
+//!   -- --ignored --test-threads=1
 //! ```
 //!
 //! Nothing here writes a fixture and no test prints a token or an account id.
