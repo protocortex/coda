@@ -2,7 +2,7 @@
 
 A small set of fixture tasks runs coda's own turn loop with the real tools and
 checks the result by running a command in a temporary workspace. They live in
-`crates/coda-core/tests/evals/` and run with the rest of the tests.
+`crates/core/tests/evals/` and run with the rest of the tests.
 
 | Fixture | Task |
 | --- | --- |
@@ -58,7 +58,7 @@ cargo test -p coda-core --test evals -- --nocapture
 
 ## Baseline
 
-`crates/coda-core/tests/evals/baseline.json` holds the turns and tokens of each
+`crates/core/tests/evals/baseline.json` holds the turns and tokens of each
 fixture. The test `the_loop_stays_within_the_baseline` fails when a fixture does
 not pass, uses more turns, or uses more than `margin_percent` (10) more tokens.
 Longer tool text, a bigger tool schema or a loop change that adds calls shows up
@@ -85,7 +85,7 @@ CODA_LIVE_EVALS=1 cargo test -p coda-core --test evals -- --ignored live --nocap
 
 ## Review fixture
 
-`crates/coda-review/tests/fixtures/verify/` holds a change, the findings a reviewer
+`crates/review/tests/fixtures/verify/` holds a change, the findings a reviewer
 reported for it (two real, three false or doubtful) and the scores a scripted verifier
 gives. `verify_fixture.rs` checks that applying those scores drops each known false positive
 and keeps the real findings ranked by score, that the verifier is shown each finding with

@@ -22,8 +22,8 @@ Priority describes sequence and product value, not release dates. Status records
 | Priority | Feature | Status | Exit check |
 | --- | --- | --- | --- |
 | P0 | Built-in ability catalog and execution | Current | One catalog defines stable names, descriptions, task inputs, policy needs and handlers for plan, implement, review, audit, verify and search. The TUI uses it to validate and run abilities. The CLI lists the same definitions. |
-| P1 | User-owned abilities and clear configuration | Partial | Users can disable, replace or add abilities independently. The UI and CLI show each active definition's source and trust state. |
-| P1 | Deterministic code navigation and search | Partial | Search and symbol lookup return local results without model interpretation, with documented fallbacks when language services are missing. |
+| P1 | User-owned abilities and clear configuration | Current | Users can disable, replace or add abilities independently using built-in targets, agents or commands with matching policies. The UI and CLI show each active definition's source and trust state. |
+| P1 | Deterministic code navigation and search | Current | Search and symbol lookup return local results without model interpretation, with documented fallbacks when language services are missing. |
 | P1 | Provider parity and honest usage | Partial | The same configured ability can use supported API and CLI backends. Model choices and usage details reflect what each backend reports. |
 | P1 | TUI workflow completion | Partial | Users can queue and steer turns, recover queued prompts, and see held queues. The UI reports session attention and fork lineage. See [#364](https://github.com/protocortex/coda/issues/364), [#365](https://github.com/protocortex/coda/issues/365), [#333](https://github.com/protocortex/coda/issues/333) and [#389](https://github.com/protocortex/coda/issues/389). |
 | P1 | End-to-end workflow evidence | Partial | Offline fixtures cover ability runs, provider failures and recovery. A small sample app can be built and checked with a clear report of what passed, failed or was skipped. |
@@ -40,11 +40,11 @@ Update this checklist when a task finishes. Link completed work to its commit an
 - [x] P0. Define the six built-in abilities in [one catalog](https://github.com/protocortex/coda/commit/c6098e049d267d4ecbffa8cedb971a1cd2d29c80).
 - [x] P0. Use the catalog for [TUI dispatch, help and `coda abilities list`](https://github.com/protocortex/coda/commit/f1fedcdddee85a2272eeb385644d5bf2f1b0088f).
 - [x] P1. Show [configured handlers and project trust](https://github.com/protocortex/coda/commit/275ce500f5a0b2715f42d4b513f838111f0636b6) in `coda abilities status` and TUI `/help`. Verify that a custom reviewer cannot edit files in plan mode.
+- [x] P1. Add user ability definitions and policy checks, with named agents and commands and project trust tests. Local work, uncommitted.
+- [x] P1. Return local search and symbol results with documented fallbacks for stale, empty, unavailable and unsupported indexes. Local work, uncommitted.
 
 **Pending**
 
-- [ ] P1. Let users add or replace abilities with explicit permission limits. Test that project files cannot grant themselves more access.
-- [ ] P1. Return local search and symbol results with documented fallbacks.
 - [ ] P1. Run the same ability across supported backends and report known usage.
 - [ ] P1. Finish prompt queues, session attention and fork history in the TUI.
 - [ ] P1. Add offline workflow checks for failures, recovery and a sample app.

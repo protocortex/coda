@@ -1,0 +1,32 @@
+[package]
+name = "coda-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+coda-config = { path = "../config" }
+coda-index = { path = "../index" }
+coda-protocol = { path = "../protocol" }
+coda-providers = { path = "../providers" }
+coda-store = { path = "../store" }
+coda-telemetry = { path = "../telemetry" }
+coda-tools = { path = "../tools" }
+rustix = { workspace = true, features = ["process"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tracing.workspace = true
+
+[dev-dependencies]
+coda-testkit = { path = "../testkit" }
+rusqlite = { version = "=0.41.0", features = ["bundled"] }
+tempfile.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

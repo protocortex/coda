@@ -6,9 +6,9 @@ with a test. An attempt passes when `scripts/selfhost-verify.sh` accepts it.
 
 ## What is checked
 
-The verifier (`crates/coda-selfhost`) accepts an attempt only when all hold:
+The verifier (`crates/selfhost`) accepts an attempt only when all hold:
 
-1. The diff touches `crates/coda-cli/src/main.rs`.
+1. The diff touches `crates/cli/src/main.rs`.
 2. The diff adds a test (`#[test]` or `#[tokio::test]`).
 3. `cargo test` exits 0.
 4. `coda version --json` prints a JSON object whose `name` and `version` equal
@@ -24,11 +24,11 @@ variable named by `--api-key-env`, or `ANTHROPIC_API_KEY` with the
 
 ## Regression run in CI
 
-`crates/coda-cli/tests/selfhost.rs` runs on every `cargo nextest run`. It copies
+`crates/cli/tests/selfhost.rs` runs on every `cargo nextest run`. It copies
 the repository to a temporary directory, replays a scripted faux provider
 through the real `coda run` and daemon, and asserts the exact resulting
 `main.rs` and `tests/version.rs` against the pinned edits in
-`crates/coda-selfhost/src/task.rs`. It also asserts that an edit to `Cargo.toml`
+`crates/selfhost/src/task.rs`. It also asserts that an edit to `Cargo.toml`
 is denied (`coda run` is headless and denies every prompt) and that the verifier
 rejects no diff, no test added, and wrong JSON.
 
@@ -42,7 +42,7 @@ building tests run alone (`.config/nextest.toml`).
 
 Status: not run yet. OI-1 (whether headless use is allowed) was confirmed by the
 user on 2026-10-21, and OI-2 (allow-path provider fixtures) is closed by the live
-transcripts under `crates/coda-testkit/fixtures/`; see
+transcripts under `crates/testkit/fixtures/`; see
 [live-recording.md](live-recording.md). No transcript exists under
 `docs/selfhost/`, and none may be written by hand.
 
@@ -75,7 +75,7 @@ skipped. The run is headless use of Claude Code, which the user confirmed
 - `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are removed from the environment of `coda run` and of the
   verifier's cargo, so the run cannot silently bill the API. The daemon also
   starts `claude` with an allowlisted environment (`ENV_ALLOWLIST` in
-  `crates/coda-providers/src/claude_session.rs`) that includes `HOME`, which
+  `crates/providers/src/claude_session.rs`) that includes `HOME`, which
   the CLI needs to find its login, and excludes every key unless the user lists
   it in `env_passthrough`.
 - The scrubber still runs over every transcript and printed line.
@@ -91,14 +91,14 @@ skipped. The run is headless use of Claude Code, which the user confirmed
 - runs up to 3 attempts (`--attempts`, 1 to 3), each in a fresh temporary copy
   with a fresh `CODA_HOME`, and stops at the first one the verifier accepts.
 - uses, by default, the Anthropic provider with model `claude-sonnet-5-5` (`MODEL` in
-  `crates/coda-selfhost/src/attempt.rs`), mode `accept-edits`, 30 turns and a
+  `crates/selfhost/src/attempt.rs`), mode `accept-edits`, 30 turns and a
   400000 token cap. In `accept-edits` mode edits to any path inside the copy
   are allowed without a grant, except execution-affecting paths (`Cargo.toml`,
   `build.rs`, `rust-toolchain.toml`, `Makefile`, `justfile`, `package.json` and other
   build and package files, `.cargo/config.toml`, `.gitattributes`, anything
   under a `.git` directory or a `.git` file (`config`, `info`, `hooks`; `info` selects drivers that `config` defines),
   `.github/workflows` and `scripts`, see `is_execution_affecting` in
-  `crates/coda-providers/src/policy.rs`; a symlink that points at one of them counts too, because the path is resolved first), which
+  `crates/providers/src/policy.rs`; a symlink that points at one of them counts too, because the path is resolved first), which
   need a prompt that a headless run denies; a grant never overrides that. The
   grants that matter are the exact commands `cargo test` and `cargo build`
   (`[permissions] grants`), the only shell commands that are approved; the

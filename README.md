@@ -52,7 +52,9 @@ Write a starter config, enable one provider in it, then restart the daemon and o
 
 Run `coda abilities list` to see the built-in ability names, descriptions, inputs and handlers. It works without a running daemon and lists definitions even when config disables an ability.
 
-Run `coda abilities status` or open `/help` in the TUI to see which definitions your configuration selects and which project overrides await trust.
+Run `coda abilities status` or type `/abilities` in the TUI to see which definitions your configuration selects and which project overrides await trust. Type `/abilities <name>` to inspect an ability's input, policy and handler.
+
+You can also define names for built-in ability targets in your user configuration. See [user abilities](docs/config.md#user-abilities).
 
 ```sh
 coda init

@@ -72,6 +72,34 @@ Run `coda run --mode inspect --prompt "Check the parser"` or type `/mode inspect
 
 Choose a unique name using letters, digits, hyphens or underscores. The reserved names `default`, `plan` and `accept-edits` are the available base levels. Choose `plan` for read-only work. This level also denies the `skill` tool in headless runs. Use `default` for a mode that loads skill bodies. The instructions cannot grant permissions.
 
+## User abilities
+
+In your user `config.toml`, define an ability using a built-in target and its policy.
+
+```toml
+[abilities.inspect]
+target = "review"
+policy = "read-only-agent"
+```
+
+Type `/ability inspect <task>` in the TUI to run it. Use `/abilities inspect` to inspect its policy and handler. A definition with a built-in name replaces that name for `/ability`. The target must have the same policy as the replaced ability. The target and the new name must both be enabled.
+
+You can also select an agent or command by name.
+
+~~~toml
+[abilities.security-check]
+target = "agent:security-reviewer"
+policy = "read-only-agent"
+
+[abilities.release-check]
+target = "command:release-check"
+policy = "command-in-plan"
+~~~
+
+An agent runs in plan mode through the daemon. Agent abilities currently require a Claude Code or Codex session. A command expands its `$ARGUMENTS` template and sends the prompt in plan mode. Agent and command files follow the usual [definition trust rules](agents.md). A project file cannot define an ability or change its policy.
+
+The available policies are `plan-mode`, `requires-plan`, `read-only-agent` and `command-in-plan`. The policy must match the target and any built-in ability being replaced. These definitions are read from user configuration. Restart the daemon and reopen the TUI after editing configuration.
+
 ## `[permissions]`
 
 | Key | Type | Default | Notes |

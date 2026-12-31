@@ -7,13 +7,13 @@ Define the six core abilities in one catalog and use that catalog for TUI valida
 
 ## Evidence
 
-- `crates/coda-tui/src/app.rs` validates ability names and treats `plan` and `implement` as special cases.
-- `crates/coda-tui/src/sessions.rs` maps `review`, `search` and `verify` to agents in a second match.
-- `crates/coda-tui/src/commands.rs` lists slash commands in a separate static help string.
-- `crates/coda-config/src/config.rs` stores ability switches as `BTreeMap<String, bool>`.
-- `crates/coda-agents/src/catalog.rs` maps selected built-in definitions to ability names in another match.
-- `crates/coda-cli/src/agents.rs` lists agents, skills and commands. It has no ability listing.
-- `crates/coda-daemon/src/turn.rs` requires agent runs to use plan mode. The plan-mode broker constrains delegated work.
+- `crates/tui/src/app.rs` validates ability names and treats `plan` and `implement` as special cases.
+- `crates/tui/src/sessions.rs` maps `review`, `search` and `verify` to agents in a second match.
+- `crates/tui/src/commands.rs` lists slash commands in a separate static help string.
+- `crates/config/src/config.rs` stores ability switches as `BTreeMap<String, bool>`.
+- `crates/agents/src/catalog.rs` maps selected built-in definitions to ability names in another match.
+- `crates/cli/src/agents.rs` lists agents, skills and commands. It has no ability listing.
+- `crates/daemon/src/turn.rs` requires agent runs to use plan mode. The plan-mode broker constrains delegated work.
 
 ## Design
 
@@ -38,12 +38,12 @@ This first slice does not change how `[defaults.agents]`, `[defaults.commands]` 
 
 ## Files and components
 
-- Add `crates/coda-abilities` with the catalog types and definitions.
-- Add `coda-abilities` to `crates/coda-agents/Cargo.toml`, `crates/coda-tui/Cargo.toml` and `crates/coda-cli/Cargo.toml`.
+- Add `crates/abilities` with the catalog types and definitions.
+- Add `coda-abilities` to `crates/agents/Cargo.toml`, `crates/tui/Cargo.toml` and `crates/cli/Cargo.toml`.
 - Add the crate to the workspace and `Cargo.lock`.
-- Update `crates/coda-agents/src/catalog.rs` to use the shared definition mapping.
-- Update `crates/coda-tui/src/app.rs`, `commands.rs` and `sessions.rs` to validate and dispatch from the catalog.
-- Update `crates/coda-cli/src/cli.rs`, `lib.rs` and a new `crates/coda-cli/src/abilities.rs` for `coda abilities list`.
+- Update `crates/agents/src/catalog.rs` to use the shared definition mapping.
+- Update `crates/tui/src/app.rs`, `commands.rs` and `sessions.rs` to validate and dispatch from the catalog.
+- Update `crates/cli/src/cli.rs`, `lib.rs` and a new `crates/cli/src/abilities.rs` for `coda abilities list`.
 - Add focused tests to `coda-abilities`, `coda-agents`, `coda-tui` and `coda-cli`.
 - Add a daemon regression test that a user-defined read-only agent cannot write while an ability runs under plan mode.
 - Update `README.md`, `docs/agents.md`, `docs/config.md` and `CHANGELOG.md` for the new command and ability behavior.

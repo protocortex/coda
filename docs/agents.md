@@ -47,7 +47,7 @@ Coda includes four workflows inspired by [Amplified Engineer skills](https://git
 
 | TUI example | What the prompt asks for |
 | --- | --- |
-| `/audit crates/coda-store` | Inspect a workflow read-only and rank findings with evidence and gaps |
+| `/audit crates/store` | Inspect a workflow read-only and rank findings with evidence and gaps |
 | `/debug parser fails on empty input` | Reproduce the symptom and isolate its cause |
 | `/research compare the two cache backends` | Compare alternatives using source references |
 | `/handoff retry work` | Summarize progress, checks and the next action in chat |
@@ -104,11 +104,13 @@ Hooks load only from the user's `config.toml`, as `[[hooks]]` entries. See [docs
 
 ## Built-in abilities
 
-Use `coda abilities status` in the project directory or `/help` in the TUI to inspect the configured handlers. The output names the built-in, user or trusted project definition in use. When a project override awaits trust, it shows the active fallback. A missing handler is unavailable. The current session mode and backend still determine whether a task can run.
+Use `coda abilities status` in the project directory or `/abilities` in the TUI to inspect the configured handlers. The output names the built-in, user or trusted project definition in use. When a project override awaits trust, it shows the active fallback. A missing handler is unavailable. The current session mode and backend still determine whether a task can run. In the TUI, `/abilities <name>` also shows the input, policy and handler for one ability.
 
 Run `coda abilities list` to see the six built-in ability names, descriptions, inputs and handlers. The command does not need a running daemon and lists the catalog even when config disables an ability.
 
 In the TUI, `/ability <name> <task>` runs `plan`, `implement`, `review`, `audit`, `verify` or `search`. `plan` enters read-only plan mode and sends the task. `implement` leaves plan mode and sends the approved plan with the task. The `review`, `verify` and `search` abilities run their named agents in plan mode. `review` keeps the `/review` prompt that asks the reviewer to inspect the target. `audit` resolves the `audit` command and runs its prompt in plan mode. Plan mode remains active after an audit turn.
+
+The local code navigation tools and their fallbacks are described in [Local code search](code-intelligence.md).
 
 The ability policy comes from the built-in catalog. User or project agent and command files can change prompt text under the existing trust rules, but they cannot change an ability's mode or permission policy. The daemon remains the authority for tool permissions.
 

@@ -1,0 +1,25 @@
+[package]
+name = "coda-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+coda-config = { path = "../config" }
+coda-protocol = { path = "../protocol" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+coda-daemon = { path = "../daemon" }
+coda-store = { path = "../store" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

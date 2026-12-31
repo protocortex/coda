@@ -1,6 +1,6 @@
 # Live transcripts
 
-The fixtures named `live-*.jsonl` under `crates/coda-testkit/fixtures/claude/`
+The fixtures named `live-*.jsonl` under `crates/testkit/fixtures/claude/`
 and `.../codex/` were recorded from the real `claude` and `codex` CLIs, run
 through coda's own adapters. Files named `synthetic-*` are hand-written and prove
 nothing about the real protocol. The first line of every fixture is a
@@ -51,7 +51,7 @@ the others under the same switch, and the Claude one writes no fixture.
 
 ## Live probes after an upgrade
 
-`crates/coda-providers/tests/live_probes.rs` holds opt-in probes of the installed
+`crates/providers/tests/live_probes.rs` holds opt-in probes of the installed
 `claude`. Run them after every `claude` upgrade:
 
 ```sh
@@ -101,7 +101,7 @@ CODA_LIVE_TESTS=1 scripts/live-record.sh
 ```
 
 This spends quota on about eight short calls and is never run by CI. The tests in
-`crates/coda-providers/tests/live_record.rs` are `#[ignore]` and also need
+`crates/providers/tests/live_record.rs` are `#[ignore]` and also need
 `CODA_LIVE_TESTS=1`. Each call has a time bound, runs in an empty temporary
 directory with a short path, and starts the CLI through coda's adapter with its
 cleared environment and allowlist. A shell shim between the adapter and the CLI

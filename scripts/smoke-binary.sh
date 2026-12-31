@@ -10,7 +10,7 @@ set -euo pipefail
 OLD_SCHEMA_VERSION=1
 OLD_SESSION_ID=7
 FIXTURE_REL="scripts/tests/fixtures/schema-v1.db"
-SCHEMA_SOURCE_REL="crates/coda-store/src/lib.rs"
+SCHEMA_SOURCE_REL="crates/store/src/lib.rs"
 VERSION_PREFIX="coda "
 
 binary="${1:-}"

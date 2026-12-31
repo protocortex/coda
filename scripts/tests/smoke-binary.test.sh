@@ -28,7 +28,7 @@ STUB
 }
 
 GOOD_VERSION='echo "coda 0.1.0"'
-LATEST="$(sed -n 's/^pub const SCHEMA_VERSION: u32 = \([0-9]*\);$/\1/p' "$(dirname "$SCRIPT")/../crates/coda-store/src/lib.rs")"
+LATEST="$(sed -n 's/^pub const SCHEMA_VERSION: u32 = \([0-9]*\);$/\1/p' "$(dirname "$SCRIPT")/../crates/store/src/lib.rs")"
 GOOD_USAGE="sqlite3 \"\$CODA_HOME/data/coda.db\" \"PRAGMA user_version = $LATEST\""
 HALF_MIGRATED_USAGE="sqlite3 \"\$CODA_HOME/data/coda.db\" \"PRAGMA user_version = 2\""
 LOSES_SESSION_USAGE="sqlite3 \"\$CODA_HOME/data/coda.db\" \"DELETE FROM sessions; PRAGMA user_version = $LATEST\""

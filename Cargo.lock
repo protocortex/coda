@@ -279,6 +279,9 @@ dependencies = [
 [[package]]
 name = "coda-abilities"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "coda-agents"
@@ -345,6 +348,7 @@ dependencies = [
 name = "coda-config"
 version = "0.1.0"
 dependencies = [
+ "coda-abilities",
  "serde",
  "serde_ignored",
  "tempfile",

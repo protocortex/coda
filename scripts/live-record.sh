@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Records live transcripts from the installed `claude` and `codex` through coda's
-# adapters, scrubs them and writes them under crates/coda-testkit/fixtures/.
+# adapters, scrubs them and writes them under crates/testkit/fixtures/.
 # Spends subscription quota (about eight short calls), so it needs
 # CODA_LIVE_TESTS=1 and never runs in CI. Set KEEP_RAW=1 to keep the unscrubbed
 # recordings (they hold paths and ids; delete them yourself).
@@ -31,8 +31,8 @@ scrub() {
     "$scrubber" scrub --jsonl "$raw/$1.raw.jsonl" >"$2"
 }
 
-claude=crates/coda-testkit/fixtures/claude
-codex=crates/coda-testkit/fixtures/codex
+claude=crates/testkit/fixtures/claude
+codex=crates/testkit/fixtures/codex
 mkdir -p "$claude" "$codex"
 # Scrubbing works on text, so the scrubber also rejects a line that no longer
 # parses as JSON. Remove whatever was written if any scrub fails.
