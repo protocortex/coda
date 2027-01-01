@@ -14,7 +14,7 @@ use coda_daemon::state::DaemonState;
 use coda_tui::app::{ConnectionState, SETUP_GUIDANCE};
 use coda_tui::commands::UserCommands;
 use coda_tui::logs::LogBuffer;
-use coda_tui::{KeySource, Startup, UserInput, drive, run_session};
+use coda_tui::{KeySource, Startup, TuiError, UserInput, drive, run_session};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -76,6 +76,16 @@ impl KeySource for QuitAfter {
     }
 }
 
+/// A terminal read that never returns, until the sender is dropped.
+struct Stuck(std::sync::mpsc::Receiver<()>);
+
+impl KeySource for Stuck {
+    fn next_input(&mut self) -> io::Result<Option<UserInput>> {
+        let _ = self.0.recv();
+        Ok(None)
+    }
+}
+
 fn terminal() -> Terminal<TestBackend> {
     Terminal::new(TestBackend::new(40, 5)).unwrap()
 }
@@ -123,6 +133,35 @@ fn drive_returns_once_the_quit_key_arrives() {
 
 fn never() -> impl Future<Output = ()> + Send + 'static {
     std::future::pending()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shutdown_ends_the_session_when_reading_the_terminal_never_returns() {
+    // Arrange
+    let dir = short_dir();
+    let (release, stuck) = std::sync::mpsc::channel();
+
+    // Act
+    let ended = tokio::time::timeout(
+        WAIT,
+        run_session(
+            terminal(),
+            &dir.path().join("none.sock"),
+            Timing::for_tests(),
+            Startup::default(),
+            UserCommands::default(),
+            Stuck(stuck),
+            std::future::ready(()),
+        ),
+    )
+    .await;
+    drop(release);
+
+    // Assert
+    assert!(
+        matches!(ended, Ok(Err(TuiError::Unresponsive))),
+        "{ended:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

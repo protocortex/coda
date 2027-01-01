@@ -146,6 +146,7 @@ All notable changes to Coda are recorded here. The format follows
 ### Fixed
 
 - Update `rustix`, `serde_json` and `url` to releases that fix their published security advisories.
+- The terminal UI ends when its terminal window closes. It kept running at full CPU and ignored a request to stop.
 - A PR watch is now bounded. With `[review.watch] enabled`, each push to a watched open pull request started a review of up to 15 minutes and an agent turn, with no limit. A watch now starts at most 10 reviews and then tells the session once that later pushes are not reviewed, and every watch ends after 1440 reads, about 48 hours at the 2 minute interval (failed reads count, and a review pauses the reads), with a wake that says why. The comment-only and failed-read stops are unchanged. Closes #400.
 - A notice from the daemon no longer moves a transcript you scrolled up back to its end, and dropping the oldest message no longer shifts the rows you are reading.
 - The terminal UI sends each frame as one synchronized update, so a terminal that supports it shows no half-drawn frame.
