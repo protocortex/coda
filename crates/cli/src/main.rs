@@ -2,9 +2,14 @@
 
 use std::io::{stderr, stdin, stdout};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use coda_cli::exit::FAILURE;
 use coda_cli::{Context, Io, run};
+
+/// How long background work may hold up the exit. Without a limit, a thread
+/// stuck reading a closed terminal would keep the process alive.
+const EXIT_GRACE: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
     let runtime = match tokio::runtime::Runtime::new() {
@@ -30,5 +35,7 @@ fn main() -> ExitCode {
         err: &mut err,
         input: &mut input,
     };
-    runtime.block_on(run(std::env::args_os(), &ctx, &mut io))
+    let code = runtime.block_on(run(std::env::args_os(), &ctx, &mut io));
+    runtime.shutdown_timeout(EXIT_GRACE);
+    code
 }
