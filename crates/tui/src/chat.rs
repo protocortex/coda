@@ -51,7 +51,6 @@ const MAX_LISTED_CALLS: usize = 5;
 const CALL_GAP: &str = "  ";
 const FAILED: &str = " (failed)";
 const EXPAND_HINT: &str = ctrl!("(", "O", " to expand)");
-const EXPAND_ERROR_HINT: &str = ctrl!("(", "E", " to expand)");
 /// The clicks in one place that select a word and a line, and how close
 /// together in time they are.
 const WORD_CLICKS: u8 = 2;
@@ -194,7 +193,7 @@ impl Entry {
                 expanded,
             } => match (full, *expanded) {
                 (None, _) => line.clone(),
-                (Some(_), false) => format!("{line} {EXPAND_ERROR_HINT}"),
+                (Some(_), false) => format!("{line} {EXPAND_HINT}"),
                 (Some(full), true) => with_details(line, full.lines()),
             },
             Self::Work { calls, expanded } => work_text(calls, *expanded),
@@ -432,7 +431,7 @@ impl Chat {
     }
 
     /// Adds a notice. Text that holds a provider's JSON error is shortened to
-    /// the provider's message, with the whole text behind Ctrl+E.
+    /// the provider's message, with the whole text behind a shortcut.
     pub fn push_notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         match provider_error(&text) {
@@ -450,25 +449,6 @@ impl Chat {
         });
     }
 
-    /// Expands the newest error, or folds it again.
-    pub fn toggle_error(&mut self) {
-        let newest = self
-            .entries
-            .iter_mut()
-            .rev()
-            .find(|slot| matches!(slot.entry, Entry::Error { full: Some(_), .. }));
-        if let Some(Slot {
-            entry: Entry::Error { expanded, .. },
-            wrapped,
-            ..
-        }) = newest
-        {
-            *expanded = !*expanded;
-            *wrapped.get_mut() = None;
-            self.clear_selection();
-        }
-    }
-
     /// Draws every message again, for other colors.
     pub fn restyle(&mut self) {
         for slot in &mut self.entries {
@@ -481,19 +461,23 @@ impl Chat {
         self.push(Entry::Settled(line));
     }
 
-    /// Lists every call of the newest group too long to show whole, or cuts it again.
-    pub fn toggle_work(&mut self) {
-        let newest = self.entries.iter_mut().rev().find(|slot| {
-            matches!(&slot.entry, Entry::Work { calls, .. } if calls.len() > MAX_LISTED_CALLS)
+    /// Shows all of the newest error or group of calls that is cut, or cuts it again.
+    pub fn toggle_details(&mut self) {
+        let newest = self.entries.iter_mut().rev().find_map(|slot| {
+            let expanded = match &mut slot.entry {
+                Entry::Work { calls, expanded } if calls.len() > MAX_LISTED_CALLS => expanded,
+                Entry::Error {
+                    full: Some(_),
+                    expanded,
+                    ..
+                } => expanded,
+                _ => return None,
+            };
+            Some((expanded, slot.wrapped.get_mut()))
         });
-        if let Some(Slot {
-            entry: Entry::Work { expanded, .. },
-            wrapped,
-            ..
-        }) = newest
-        {
+        if let Some((expanded, wrapped)) = newest {
             *expanded = !*expanded;
-            *wrapped.get_mut() = None;
+            *wrapped = None;
             self.clear_selection();
         }
     }
@@ -998,7 +982,7 @@ impl Chat {
 /// than `width` gets a row of its own so the split always makes progress.
 /// Tabs become spaces and other control characters are dropped, so model
 /// output can never reach the terminal as an escape sequence.
-fn wrap_rows(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_rows(text: &str, width: usize) -> Vec<String> {
     if width == 0 {
         return Vec::new();
     }
@@ -1182,7 +1166,7 @@ mod tests {
             shown.contains("backend crashed (exit 1): API Error: 400 max_tokens is too large"),
             "{shown}"
         );
-        assert!(shown.contains(ctrl!("(", "E", " to expand)")), "{shown}");
+        assert!(shown.contains(ctrl!("(", "O", " to expand)")), "{shown}");
         assert!(!shown.contains("invalid_request"), "{shown}");
         assert!(!shown.contains("banner"), "{shown}");
     }
@@ -1194,15 +1178,15 @@ mod tests {
         chat.apply(&crashed_with(&format!("banner\n{PROVIDER_ERROR}")));
 
         // Act
-        chat.toggle_error();
+        chat.toggle_details();
         let open = draw(&chat, 120, HEIGHT);
-        chat.toggle_error();
+        chat.toggle_details();
         let closed = draw(&chat, 120, HEIGHT);
 
         // Assert
         assert!(open.contains("banner"), "{open}");
         assert!(open.contains(r#""type":"error""#), "{open}");
-        assert!(!open.contains(ctrl!("(", "E", " to expand)")), "{open}");
+        assert!(!open.contains(ctrl!("(", "O", " to expand)")), "{open}");
         assert!(!closed.contains("banner"), "{closed}");
     }
 
@@ -1213,7 +1197,7 @@ mod tests {
 
         // Act
         chat.apply(&crashed_with("no repo"));
-        chat.toggle_error();
+        chat.toggle_details();
 
         // Assert
         let shown = draw(&chat, 80, HEIGHT);
@@ -1427,7 +1411,7 @@ mod tests {
 
         // Act
         let cut = shown_rows(&chat);
-        chat.toggle_work();
+        chat.toggle_details();
         let whole = shown_rows(&chat);
 
         // Assert
@@ -1442,7 +1426,7 @@ mod tests {
         chat.push_user("hi");
 
         // Act
-        chat.toggle_work();
+        chat.toggle_details();
 
         // Assert
         assert_eq!(shown_rows(&chat), ["  You", "  hi"]);
