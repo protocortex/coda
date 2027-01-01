@@ -37,6 +37,9 @@ pub struct TuiConfig {
     pub cache_ttl_secs: u64,
     /// The smallest context, in tokens, that gets the cache hint.
     pub cache_hint_tokens: u64,
+    /// Take mouse reports, for the wheel and for selecting text. Without them
+    /// the terminal does its own selecting.
+    pub mouse: bool,
 }
 
 impl Default for TuiConfig {
@@ -45,6 +48,7 @@ impl Default for TuiConfig {
             notify: NotifyMode::default(),
             cache_ttl_secs: DEFAULT_CACHE_TTL_SECS,
             cache_hint_tokens: DEFAULT_CACHE_HINT_TOKENS,
+            mouse: true,
         }
     }
 }

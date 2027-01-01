@@ -8,6 +8,8 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Added
 
+- The mouse works in the terminal UI. The wheel scrolls the transcript, and a drag, double-click or triple-click selects text and copies it. Wrapped lines are copied as one line. Set `mouse = false` under `[tui]` to turn it off.
+- A button counts the messages that arrived while you read older ones, and leads back to the newest. Ctrl+Home and Ctrl+End go to the ends of the transcript.
 - Claude Code skills, agents and commands load in Coda without conversion. Copy them into the matching folder and run `coda agents lint`, which prints a note for anything Coda leaves out. See `docs/agents.md`.
 - A skill can be a folder, `skills/<name>/SKILL.md`, and is also a slash command unless its header has `user-invocable: false`.
 
@@ -131,6 +133,7 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Changed
 
+- Page Up and Page Down move the transcript by half a screen. They moved it by five rows before.
 - **Breaking:** agent, skill and command files use a YAML header between `---` lines. Files with a `+++` TOML header are refused with a message that says how to change them, and `argument_hint` is now `argument-hint`.
 - Project definitions need `coda agents trust` once more after this update, because the trust digest now covers the name of each definition.
 - A user skill with the name of a bundled command replaces that command.
@@ -144,6 +147,8 @@ All notable changes to Coda are recorded here. The format follows
 
 - Update `rustix`, `serde_json` and `url` to releases that fix their published security advisories.
 - A PR watch is now bounded. With `[review.watch] enabled`, each push to a watched open pull request started a review of up to 15 minutes and an agent turn, with no limit. A watch now starts at most 10 reviews and then tells the session once that later pushes are not reviewed, and every watch ends after 1440 reads, about 48 hours at the 2 minute interval (failed reads count, and a review pauses the reads), with a wake that says why. The comment-only and failed-read stops are unchanged. Closes #400.
+- A notice from the daemon no longer moves a transcript you scrolled up back to its end, and dropping the oldest message no longer shifts the rows you are reading.
+- The terminal UI sends each frame as one synchronized update, so a terminal that supports it shows no half-drawn frame.
 - A queued message that starts after a turn, a restart continuation and a resume at a limit reset now put back the folder of a session whose worktree `coda worktree clean --apply` removed, as a message you send does. Before, the turn failed to start in the missing folder. The restore now sits in the one function that starts every turn, so a schedule, a pull request watch wake and these three share it (#416).
 - Accept-edits mode no longer lets a symlink skip the guard on paths that change what runs. An edit, write or multi-edit through a link whose target is under `.git`, `scripts` or `.github/workflows` (or is a build file or `.gitattributes`) was judged by the link's own name, so it ran without a prompt. The gate now also resolves the path and asks when the real place is guarded, and asks when the path cannot be resolved. A link to an ordinary file is still allowed. Closes #415.
 - The bundled SQLite is now 3.54.0 (`rusqlite` 0.41.0, `libsqlite3-sys` 0.39.1), which clears RUSTSEC-2026-0459 that `cargo deny` reported against the earlier bundled copy. The release lowers the minimum Rust version and changes no API Coda uses, and the database schema is untouched.

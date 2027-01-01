@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use coda_config::timing::Timing;
 use coda_tui::cache_hint::CacheHint;
+use coda_tui::clipboard::Clipboard;
 use coda_tui::commands::UserCommands;
 use coda_tui::{Startup, TuiError};
 use tracing::{info, warn};
@@ -55,6 +56,8 @@ pub async fn open(ctx: &Context, io: &mut Io<'_>, force: bool) -> Result<(), Cli
             ttl: Duration::from_secs(config.tui.cache_ttl_secs),
             min_tokens: config.tui.cache_hint_tokens,
         },
+        mouse: config.tui.mouse,
+        clipboard: Clipboard::detect(|name| std::env::var(name).ok(), cfg!(target_os = "macos")),
     };
     info!(?startup, "opening the terminal UI");
     let models = crate::models::catalog(&config).await;
