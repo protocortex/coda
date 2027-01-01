@@ -133,6 +133,7 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Changed
 
+- The terminal UI has a new look. Messages are set apart by a blank row and a mark, your messages are shaded, and replies hang under their mark. The prompt sits between two rules that name the folder. A running turn shows what it does above the prompt, a finished one says how long it took and which model did the work, and the status line draws how full the context is as a bar. Copied text leaves the marks out. The screen behind the sessions and permission windows fades.
 - Page Up and Page Down move the transcript by half a screen. They moved it by five rows before.
 - **Breaking:** agent, skill and command files use a YAML header between `---` lines. Files with a `+++` TOML header are refused with a message that says how to change them, and `argument_hint` is now `argument-hint`.
 - Project definitions need `coda agents trust` once more after this update, because the trust digest now covers the name of each definition.

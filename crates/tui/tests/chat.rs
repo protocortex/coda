@@ -107,10 +107,10 @@ fn streamed_deltas_and_usage_reach_the_screen_through_the_event_channel() {
         "{rows:?}"
     );
     assert!(
-        rows.iter().any(|row| row == "faux | m-1 | in 12 out 34"),
+        rows.iter().any(|row| row == "  faux · m-1 · in 12 out 34"),
         "{rows:?}"
     );
-    assert!(rows.iter().any(|row| row == "> h"), "{rows:?}");
+    assert!(rows.iter().any(|row| row == "❯ h"), "{rows:?}");
 }
 
 #[test]
@@ -153,6 +153,6 @@ fn a_paste_with_newlines_fills_the_prompt_on_several_rows_and_only_enter_submits
     // Assert
     assert!(commands.try_recv().is_err());
     let rows = rows(&terminal);
-    assert!(rows.iter().any(|row| row == "> first"), "{rows:?}");
+    assert!(rows.iter().any(|row| row == "❯ first"), "{rows:?}");
     assert!(rows.iter().any(|row| row == "  second"), "{rows:?}");
 }

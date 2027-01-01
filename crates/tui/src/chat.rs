@@ -7,7 +7,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::theme::PALETTE;
+use crate::theme::{self, PALETTE};
+use aekit::highlight::Kind;
+use aekit::theme::Ink;
 use aekit::tui::{PaletteExt, markdown};
 use coda_protocol::events::{AccountBilling, Event};
 use coda_protocol::types::TurnId;
@@ -25,8 +27,15 @@ use crate::work::Fold;
 
 type Rows = Arc<[Line<'static>]>;
 
-const USER_PREFIX: &str = "you: ";
-const NOTICE_PREFIX: &str = "! ";
+const USER_MARK: &str = "❯";
+const REPLY_MARK: &str = "●";
+const NOTICE_MARK: &str = "·";
+const WARNING_MARK: &str = "!";
+const ERROR_MARK: &str = "✗";
+const FOLD_MARK: &str = "✻";
+/// A mark and the space after it.
+const GUTTER: usize = 2;
+const MIN_GUTTER_PANE: usize = 24;
 const WARNING_PREFIX: &str = "warning: ";
 const API_BILLING_WARNING: &str = "this session bills API rates, not your subscription";
 const DROPPED_MARKER: &str = "[older messages dropped]";
@@ -90,50 +99,75 @@ impl Entry {
         }
     }
 
-    fn render_rows(&self, width: usize) -> Vec<Line<'static>> {
+    /// The mark in front of the first row, and the color of the mark and of the text.
+    fn look(&self) -> (&'static str, Ink, Ink) {
+        let p = &*PALETTE;
+        match self {
+            Self::User(_) => (USER_MARK, p.hi, p.title),
+            Self::Assistant { .. } => (REPLY_MARK, p.hi, p.fg),
+            Self::Notice(_) => (NOTICE_MARK, p.inactive, p.inactive),
+            Self::Warning(_) => (WARNING_MARK, p.warn, p.warn),
+            Self::Error { .. } => (ERROR_MARK, p.error, p.error),
+            Self::Fold { .. } => (FOLD_MARK, p.hi, p.inactive),
+        }
+    }
+
+    /// A small line about the session, which needs no room around it.
+    fn is_aside(&self) -> bool {
+        matches!(self, Self::Notice(_) | Self::Fold { .. })
+    }
+
+    /// The rows of the entry, with its mark in a gutter of `gutter` columns.
+    /// Without a gutter the mark is part of the text, except for a reply.
+    fn render_rows(&self, width: usize, gutter: usize) -> Vec<Line<'static>> {
         if width == 0 {
             return Vec::new();
         }
-        let p = &*PALETTE;
-        let ink = match self {
-            Self::Assistant { text, .. } => {
-                if let Some(lines) = reply_lines(text, width) {
-                    return lines;
-                }
-                p.fg
-            }
-            Self::User(_) => p.hi,
-            Self::Notice(_) | Self::Fold { .. } => p.inactive,
-            Self::Warning(_) => p.warn,
-            Self::Error { .. } => p.error,
+        let (mark, mark_ink, text_ink) = self.look();
+        let inner = width - gutter.min(width);
+        let reply = match self {
+            Self::Assistant { text, .. } => reply_lines(text, inner),
+            _ => None,
         };
-        let style = Style::default().fg(p.color(ink));
-        wrap_rows(&self.display(), width)
-            .into_iter()
-            .map(|row| Line::styled(row, style))
-            .collect()
+        let mut rows = reply.unwrap_or_else(|| {
+            let text = match self {
+                Self::Assistant { text, .. } => text.clone(),
+                _ if gutter == 0 => format!("{mark} {}", self.display()),
+                _ => self.display(),
+            };
+            wrap_rows(&text, inner)
+                .into_iter()
+                .map(|row| Line::from(Span::styled(row, theme::ink(text_ink))))
+                .collect()
+        });
+        if gutter > 0 {
+            for (at, row) in rows.iter_mut().enumerate() {
+                let lead = if at == 0 { mark } else { "" };
+                let lead = Span::styled(format!("{lead:<gutter$}"), theme::ink(mark_ink));
+                row.spans.insert(0, lead);
+            }
+        }
+        if matches!(self, Self::User(_)) {
+            let shade = PALETTE.color(PALETTE.surface);
+            for row in &mut rows {
+                row.style = row.style.bg(shade);
+            }
+        }
+        rows
     }
 
     fn display(&self) -> String {
         match self {
-            Self::User(text) => format!("{USER_PREFIX}{text}"),
-            Self::Assistant { text, .. } => text.clone(),
-            Self::Notice(text) => format!("{NOTICE_PREFIX}{text}"),
+            Self::User(text) | Self::Notice(text) | Self::Assistant { text, .. } => text.clone(),
             Self::Warning(text) => format!("{WARNING_PREFIX}{text}"),
             Self::Error {
                 line,
                 full,
                 expanded,
             } => match (full, *expanded) {
-                (None, _) => format!("{NOTICE_PREFIX}{line}"),
-                (Some(_), false) => format!("{NOTICE_PREFIX}{line} {EXPAND_ERROR_HINT}"),
-                (Some(full), true) => {
-                    let rows: Vec<_> = full
-                        .lines()
-                        .map(|row| format!("{DETAIL_INDENT}{row}"))
-                        .collect();
-                    format!("{NOTICE_PREFIX}{line}\n{}", rows.join("\n"))
-                }
+                (None, _) => line.clone(),
+                (Some(_), false) => format!("{line} {EXPAND_ERROR_HINT}"),
+                (Some(full), true) => with_details(line, full.lines()),
             },
             Self::Fold {
                 line,
@@ -142,16 +176,25 @@ impl Entry {
             } => match (*expanded, details.is_empty()) {
                 (_, true) => line.clone(),
                 (false, false) => format!("{line} {EXPAND_HINT}"),
-                (true, false) => {
-                    let calls: Vec<_> = details
-                        .iter()
-                        .map(|detail| format!("{DETAIL_INDENT}{detail}"))
-                        .collect();
-                    format!("{line}\n{}", calls.join("\n"))
-                }
+                (true, false) => with_details(line, details.iter().map(String::as_str)),
             },
         }
     }
+}
+
+fn with_details<'a>(line: &str, details: impl Iterator<Item = &'a str>) -> String {
+    let mut out = line.to_owned();
+    for detail in details {
+        out.push('\n');
+        out.push_str(DETAIL_INDENT);
+        out.push_str(detail);
+    }
+    out
+}
+
+/// The columns kept for the marks of a pane `width` wide. A narrow pane keeps none.
+fn gutter(width: usize) -> usize {
+    if width < MIN_GUTTER_PANE { 0 } else { GUTTER }
 }
 
 fn reply_lines(text: &str, width: usize) -> Option<Vec<Line<'static>>> {
@@ -163,12 +206,19 @@ fn reply_lines(text: &str, width: usize) -> Option<Vec<Line<'static>>> {
         .map(|row| {
             let spans = row
                 .into_iter()
-                .map(|(kind, part)| Span::styled(part, markdown::style(kind, &PALETTE)));
+                .map(|(kind, part)| Span::styled(part, reply_style(kind)));
             let line = Line::from(spans.collect::<Vec<_>>());
             // A table or indented code block can be wider than a narrow pane.
             (line.width() <= width).then_some(line)
         })
         .collect()
+}
+
+fn reply_style(kind: Kind) -> Style {
+    match kind {
+        Kind::Heading => theme::ink(PALETTE.title).add_modifier(Modifier::BOLD),
+        kind => markdown::style(kind, &PALETTE),
+    }
 }
 
 /// The text of a drawn row, without its styles.
@@ -180,13 +230,16 @@ fn row_text(row: &Line) -> String {
 #[derive(Debug)]
 struct Slot {
     entry: Entry,
+    /// A blank row sets the entry apart from the one before it.
+    gap: bool,
     wrapped: RefCell<Option<(usize, Rows)>>,
 }
 
 impl Slot {
-    fn new(entry: Entry) -> Self {
+    fn new(entry: Entry, gap: bool) -> Self {
         Self {
             entry,
+            gap,
             wrapped: RefCell::new(None),
         }
     }
@@ -197,25 +250,35 @@ impl Slot {
             Some((cached, rows)) if *cached == width => Arc::clone(rows),
             _ => {
                 wraps.set(wraps.get() + 1);
-                let rows: Rows = self.entry.render_rows(width).into();
+                let rows: Rows = self.render_rows(width, gutter(width)).into();
                 *cache = Some((width, Arc::clone(&rows)));
                 rows
             }
         }
     }
 
-    /// How each of `rows` joins the one before it; see [`selection::joins`].
-    fn joins(&self, rows: &[String]) -> Vec<Option<String>> {
+    fn render_rows(&self, width: usize, gutter: usize) -> Vec<Line<'static>> {
+        let gap = (self.gap && width > 0).then(Line::default);
+        gap.into_iter()
+            .chain(self.entry.render_rows(width, gutter))
+            .collect()
+    }
+
+    /// How each of `rows`, which are in a pane `width` wide, joins the one
+    /// before it; see [`selection::joins`].
+    fn joins(&self, rows: &[String], width: usize) -> Vec<Option<String>> {
         if rows.len() > MAX_JOINED_ROWS {
             return vec![None; rows.len()];
         }
+        let gutter = gutter(width);
+        let text = |row: &str| selection::slice(row, (gutter, usize::MAX));
+        let rows: Vec<_> = rows.iter().map(|row| text(row)).collect();
         let lines: Vec<_> = self
-            .entry
-            .render_rows(UNWRAPPED_COLUMNS)
+            .render_rows(UNWRAPPED_COLUMNS, gutter)
             .iter()
-            .map(row_text)
+            .map(|row| text(&row_text(row)))
             .collect();
-        selection::joins(rows, &lines)
+        selection::joins(&rows, &lines)
     }
 }
 
@@ -229,6 +292,8 @@ struct Clicks {
 
 #[derive(Debug, Default)]
 pub struct Chat {
+    /// What the transcript opens with until its oldest messages are dropped.
+    header: Rows,
     entries: VecDeque<Slot>,
     /// Text bytes held by `entries`.
     bytes: usize,
@@ -293,6 +358,7 @@ impl Chat {
         if let Some(Slot {
             entry: Entry::Error { expanded, .. },
             wrapped,
+            ..
         }) = newest
         {
             *expanded = !*expanded;
@@ -320,6 +386,7 @@ impl Chat {
         if let Some(Slot {
             entry: Entry::Fold { expanded, .. },
             wrapped,
+            ..
         }) = newest
         {
             *expanded = !*expanded;
@@ -349,6 +416,7 @@ impl Chat {
                 Some(Slot {
                     entry: Entry::Assistant { turn, text: shown },
                     wrapped,
+                    ..
                 }) if turn == turn_id => {
                     shown.push_str(text);
                     *wrapped.get_mut() = None;
@@ -407,7 +475,11 @@ impl Chat {
 
     fn push(&mut self, entry: Entry) {
         self.bytes += entry.text_len();
-        self.entries.push_back(Slot::new(entry));
+        let gap = self
+            .entries
+            .back()
+            .is_some_and(|last| !(last.entry.is_aside() && entry.is_aside()));
+        self.entries.push_back(Slot::new(entry, gap));
         self.added += 1;
         self.trim();
     }
@@ -418,7 +490,6 @@ impl Chat {
             if let Some(oldest) = self.entries.pop_front() {
                 self.bytes -= oldest.entry.text_len();
                 self.drop_rows(&oldest);
-                self.dropped = true;
             }
         }
     }
@@ -431,18 +502,28 @@ impl Chat {
             .borrow()
             .as_ref()
             .map_or(0, |(_, rows)| rows.len());
-        let marker = if self.dropped {
-            0
-        } else {
-            self.marker_rows().len()
-        };
+        let before = self.leading().len() + gone;
+        self.dropped = true;
+        let after = self.leading().len();
         if let Some(top) = self.top.get() {
-            self.top.set(Some((top + marker).saturating_sub(gone)));
+            self.top.set(Some((top + after).saturating_sub(before)));
         }
     }
 
-    fn marker_rows(&self) -> Vec<String> {
+    /// The rows before the first entry.
+    fn leading(&self) -> Rows {
+        if !self.dropped {
+            return Arc::clone(&self.header);
+        }
         wrap_rows(DROPPED_MARKER, usize::from(self.view.get().width))
+            .into_iter()
+            .map(|row| Line::styled(row, theme::quiet()))
+            .collect()
+    }
+
+    /// Opens the transcript with `header`.
+    pub fn set_header(&mut self, header: Vec<Line<'static>>) {
+        self.header = header.into();
     }
 
     /// Entries ever added, which tells a caller whether it added one.
@@ -554,25 +635,17 @@ impl Chat {
     /// The text of the rows of the entry that holds `row`, how they join, and
     /// the number of its first row.
     fn entry_rows(&self, row: usize) -> Option<(usize, Vec<String>, Vec<Option<String>>)> {
-        let mut first = self.leading_rows();
+        let mut first = self.leading().len();
         for slot in &self.entries {
             let rows = slot.rows(usize::from(self.view.get().width), &self.wraps);
             if (first..first + rows.len()).contains(&row) {
                 let texts: Vec<_> = rows.iter().map(row_text).collect();
-                let joins = slot.joins(&texts);
+                let joins = slot.joins(&texts, usize::from(self.view.get().width));
                 return Some((first, texts, joins));
             }
             first += rows.len();
         }
         None
-    }
-
-    fn leading_rows(&self) -> usize {
-        if self.dropped {
-            self.marker_rows().len()
-        } else {
-            0
-        }
     }
 
     fn word_at(&self, point: Point) -> Option<Selection> {
@@ -617,20 +690,22 @@ impl Chat {
             return None;
         }
         let (start, end) = selection.ordered();
+        let gutter = gutter(usize::from(self.selection_width));
         let mut out = String::new();
-        let mut row = start.row;
+        let first_row = start.row.max(self.leading().len());
+        let mut row = first_row;
         while row <= end.row {
             let Some((first, texts, joins)) = self.entry_rows(row) else {
                 break;
             };
             for (at, text) in texts.iter().enumerate().skip(row - first) {
-                let Some(columns) = selection.columns(first + at) else {
+                let Some((from, to)) = selection.columns(first + at) else {
                     break;
                 };
-                if first + at > start.row {
+                if first + at > first_row {
                     out.push_str(joins[at].as_deref().unwrap_or("\n"));
                 }
-                out.push_str(selection::slice(text, columns).trim_end());
+                out.push_str(selection::slice(text, (from.max(gutter), to)).trim_end());
             }
             row = first + texts.len();
         }
@@ -654,7 +729,7 @@ impl Chat {
             width,
             height: 1,
         };
-        frame.render_widget(Paragraph::new(label).style(crate::theme::status()), button);
+        frame.render_widget(Paragraph::new(label).style(theme::button()), button);
         self.jump.set(Some(button));
     }
 
@@ -679,12 +754,7 @@ impl Chat {
         let height = usize::from(area.height);
         self.view.set(area);
         self.jump.set(None);
-        let marker: Rows = if self.dropped {
-            self.marker_rows().into_iter().map(Line::raw).collect()
-        } else {
-            Arc::default()
-        };
-        let blocks: Vec<Rows> = std::iter::once(marker)
+        let blocks: Vec<Rows> = std::iter::once(self.leading())
             .chain(
                 self.entries
                     .iter()
@@ -713,6 +783,9 @@ impl Chat {
             .cloned()
             .collect();
         let widths: Vec<_> = lines.iter().map(Line::width).collect();
+        for (row, line) in area.rows().zip(&lines) {
+            frame.buffer_mut().set_style(row, line.style);
+        }
         frame.render_widget(Paragraph::new(lines), area);
         self.render_selection(frame, area, &widths);
         if top < max_top {
@@ -745,8 +818,8 @@ impl Chat {
     }
 }
 
-/// Splits `text` into rows no wider than `width` display columns, measuring
-/// whole grapheme clusters so emoji sequences are never cut. A cluster wider
+/// Splits `text` into rows no wider than `width` display columns, between words
+/// where it can, measuring whole grapheme clusters so emoji sequences are never cut. A cluster wider
 /// than `width` gets a row of its own so the split always makes progress.
 /// Tabs become spaces and other control characters are dropped, so model
 /// output can never reach the terminal as an escape sequence.
@@ -762,8 +835,17 @@ fn wrap_rows(text: &str, width: usize) -> Vec<String> {
         for cluster in line.graphemes(true) {
             let columns = cluster.width();
             if used + columns > width && !row.is_empty() {
-                rows.push(std::mem::take(&mut row));
-                used = 0;
+                if cluster == " " {
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                    continue;
+                }
+                let word = row.rfind(' ').map_or(0, |space| space + 1);
+                let only_indent = row[..word].trim().is_empty();
+                let rest = row.split_off(if only_indent { row.len() } else { word });
+                rows.push(row.trim_end().to_owned());
+                used = rest.width();
+                row = rest;
             }
             row.push_str(cluster);
             used += columns;
@@ -790,6 +872,7 @@ mod tests {
     use coda_protocol::types::{SessionId, TurnId};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
 
     use super::*;
     use crate::test_support::screen;
@@ -852,7 +935,7 @@ mod tests {
 
         // Assert
         let shown = draw(&chat, WIDTH, HEIGHT);
-        let user = shown.find("you: hi").expect(&shown);
+        let user = shown.find("❯ hi").expect(&shown);
         let reply = shown.find("reply").expect(&shown);
         assert!(user < reply, "{shown}");
     }
@@ -1124,7 +1207,7 @@ mod tests {
 
         chat.toggle_fold();
 
-        assert!(draw(&chat, 20, HEIGHT).contains("you: hi"));
+        assert!(draw(&chat, 20, HEIGHT).contains("❯ hi"));
     }
 
     #[test]
@@ -1274,7 +1357,7 @@ mod tests {
             "{bottom}"
         );
         chat.scroll_up(usize::MAX);
-        let top = draw(&chat, 30, 3);
+        let top = draw(&chat, 30, 4);
         assert!(top.starts_with(DROPPED_MARKER), "{top}");
         assert!(top.contains("m5"), "{top}");
         assert!(!top.contains("m4 "), "{top}");
@@ -1381,7 +1464,7 @@ mod tests {
 
         // Assert
         let shown = draw(&chat, 40, HEIGHT);
-        assert!(shown.contains("you: **literal**"));
+        assert!(shown.contains("❯ **literal**"));
         assert!(shown.contains("hello") && !shown.contains("**hello**"));
     }
 
@@ -1420,12 +1503,12 @@ mod tests {
         let _ = draw(&chat, 12, 4);
 
         // Act
-        chat.press(Position::new(5, 0), Instant::now());
-        chat.drag(Position::new(4, 2));
+        chat.press(Position::new(2, 0), Instant::now());
+        chat.drag(Position::new(4, 3));
         let text = chat.release();
 
         // Assert
-        assert_eq!(text.as_deref(), Some("hi\nalpha beta gamma"));
+        assert_eq!(text.as_deref(), Some("hi\n\nalpha beta gamma"));
     }
 
     #[test]
@@ -1521,5 +1604,94 @@ mod tests {
 
         // Assert
         assert_eq!(draw(&chat, 30, 2), before);
+    }
+
+    fn rows_of(chat: &Chat, width: u16, height: u16) -> Vec<String> {
+        draw(chat, width, height)
+            .lines()
+            .map(|row| row.trim_end().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn messages_are_set_apart_by_a_blank_row_and_notices_in_a_row_are_not() {
+        // Arrange
+        let mut chat = Chat::new();
+
+        // Act
+        chat.push_user("hi");
+        chat.apply(&delta("t-1", "hello"));
+        chat.push_notice("one");
+        chat.push_notice("two");
+
+        // Assert
+        assert_eq!(
+            rows_of(&chat, 40, 6),
+            ["❯ hi", "", "● hello", "", "· one", "· two"]
+        );
+    }
+
+    #[test]
+    fn a_wrapped_reply_hangs_under_its_mark() {
+        // Arrange
+        let mut chat = Chat::new();
+
+        // Act
+        chat.apply(&delta("t-1", "alpha beta gamma delta epsilon zeta"));
+
+        // Assert
+        assert_eq!(
+            rows_of(&chat, 30, 2),
+            ["● alpha beta gamma delta", "  epsilon zeta"]
+        );
+    }
+
+    #[test]
+    fn a_user_message_is_shaded_across_the_pane_and_a_reply_is_not() {
+        // Arrange
+        let mut chat = Chat::new();
+        chat.push_user("hi");
+        chat.apply(&delta("t-1", "hello"));
+        let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
+
+        // Act
+        terminal
+            .draw(|frame| chat.render(frame, frame.area()))
+            .unwrap();
+
+        // Assert
+        let shade = PALETTE.color(PALETTE.surface);
+        let buffer = terminal.backend().buffer();
+        assert!((0..40).all(|x| buffer[(x, 0)].bg == shade));
+        assert!((0..40).all(|x| buffer[(x, 2)].bg != shade || shade == Color::Reset));
+    }
+
+    #[test]
+    fn copied_text_leaves_out_the_marks_and_the_indent() {
+        // Arrange
+        let mut chat = Chat::new();
+        chat.push_user("hi");
+        chat.apply(&delta("t-1", "alpha beta gamma delta epsilon zeta"));
+        let _ = draw(&chat, 30, 4);
+
+        // Act
+        chat.press(Position::new(0, 0), Instant::now());
+        chat.drag(Position::new(29, 3));
+        let copied = chat.release();
+
+        // Assert
+        assert_eq!(
+            copied.as_deref(),
+            Some("hi\n\nalpha beta gamma delta epsilon zeta")
+        );
+    }
+
+    #[test]
+    fn plain_text_wraps_between_words() {
+        assert_eq!(
+            wrap_rows("the quick brown fox", 10),
+            ["the quick", "brown fox"]
+        );
+        assert_eq!(wrap_rows("a abcdefghijkl", 6), ["a", "abcdef", "ghijkl"]);
     }
 }

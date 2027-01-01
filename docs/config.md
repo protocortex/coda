@@ -242,7 +242,7 @@ A different argument or a changed result starts the count again, so a poll whose
 
 ### Context meter
 
-The status line shows `ctx 41% of 200k` once the terminal UI knows how full the model's context is and how big its window is. It is the share of the window that the last model call held, counting cached input, and it is not a running total, so it falls after a compaction. A `usage` event carries it in an optional `context` object (`used_tokens` and `window_tokens`). The terminal UI keeps the last one, and a `usage` event without one (a sub-agent's or a compaction's) leaves the meter as it was. The share rounds down and the window is cut to whole thousands or millions. A percentage over 100 shows as 100%.
+The status line shows a bar and `41% of 200k` once the terminal UI knows how full the model's context is and how big its window is. It is the share of the window that the last model call held, counting cached input, and it is not a running total, so it falls after a compaction. A `usage` event carries it in an optional `context` object (`used_tokens` and `window_tokens`). The terminal UI keeps the last one, and a `usage` event without one (a sub-agent's or a compaction's) leaves the meter as it was. The share rounds down and the window is cut to whole thousands or millions. A percentage over 100 shows as 100%.
 
 Where each backend gets it:
 
