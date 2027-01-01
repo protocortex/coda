@@ -50,6 +50,9 @@ use terminal::{AnsiMode, SystemRawMode, TerminalGuard, install_panic_hook, resto
 const KEY_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// How long quitting waits for the link to close the session it created.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
+/// How long the UI may take to end once the process was asked to stop. It looks
+/// for that every `KEY_POLL_INTERVAL`, unless reading the terminal never returns.
+const STOP_GRACE: Duration = Duration::from_secs(1);
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -62,6 +65,8 @@ pub enum TuiError {
     Draw(#[source] BoxError),
     #[error("the UI task ended abnormally")]
     Task(#[from] tokio::task::JoinError),
+    #[error("the terminal stopped responding")]
+    Unresponsive,
 }
 
 /// What the user did at the terminal.
@@ -190,7 +195,9 @@ pub struct Startup {
 /// a failed or lost connection is shown, not returned.
 ///
 /// # Errors
-/// Returns [`TuiError`] if the terminal fails or the UI task panics.
+/// Returns [`TuiError`] if the terminal fails or the UI task panics, and
+/// [`TuiError::Unresponsive`] if the UI does not end after `shutdown`. Its
+/// thread is then left behind, because nothing can stop a blocking read.
 pub async fn run_session<B, K>(
     mut terminal: Terminal<B>,
     socket_path: &Path,
@@ -233,11 +240,12 @@ where
         )
         .with_subscriber(dispatch),
     );
-    let stop = tokio::spawn(async move {
+    let mut stop = tokio::spawn(async move {
         shutdown.await;
         let _ = sender.send(LinkEvent::Quit);
+        tokio::time::sleep(STOP_GRACE).await;
     });
-    let driven = tokio::task::spawn_blocking(move || {
+    let ui = tokio::task::spawn_blocking(move || {
         drive_with(
             &mut terminal,
             &mut app,
@@ -246,15 +254,19 @@ where
             &mut io::stdout(),
         )
         .map(|()| app)
-    })
-    .await;
+    });
+    let driven = tokio::select! {
+        biased;
+        driven = ui => driven.map_err(TuiError::from).flatten(),
+        _ = &mut stop => Err(TuiError::Unresponsive),
+    };
     // The link closes the session it created before it ends; a daemon that does
     // not answer in time is left to evict it, and aborting drops the client.
     let _ = commands.send(LinkCommand::Close);
     let _ = tokio::time::timeout(CLOSE_GRACE, &mut link).await;
     link.abort();
     stop.abort();
-    driven?
+    driven
 }
 
 /// Completes when the process is asked to terminate or its terminal hangs up.
