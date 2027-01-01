@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use unicode_width::UnicodeWidthChar;
 
+use aekit::tui::widgets::Window;
 use coda_protocol::methods::{SessionAttention, SessionStatus, SessionSummary};
 use coda_protocol::types::SessionId;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -16,12 +17,13 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use crate::permission::sanitize_line;
 use crate::status::backend_name;
 
-const TITLE: &str = " Sessions (Esc closes, Enter resumes) ";
+const TITLE: &str = "Sessions";
+const KEYS: [(&str, &str); 2] = [("Enter", "resume"), ("Esc", "close")];
 const FILTER_LABEL: &str = "filter: ";
 const NO_MATCH: &str = "no session matches";
 const NO_MESSAGE: &str = "(no message yet)";
@@ -34,9 +36,9 @@ const STATE_WIDTH: usize = 15;
 /// Terminal cells a title may take, so the backend and age stay in view.
 const TITLE_CELLS: usize = 40;
 const CLIP_MARK: &str = "...";
-const POPUP_WIDTH: u16 = 100;
-/// Rows the popup keeps for its border and the filter line.
-const POPUP_CHROME: u16 = 3;
+const CONTENT_WIDTH: u16 = 100;
+/// Rows above the list: the filter line.
+const FILTER_ROWS: u16 = 1;
 const PAGE_ROWS: usize = 5;
 const MS_PER_SECOND: i64 = 1000;
 const SECONDS_PER_MINUTE: i64 = 60;
@@ -224,18 +226,14 @@ impl Picker {
             return;
         }
         let visible = self.visible();
-        let width = POPUP_WIDTH.min(screen.width);
-        let wanted = u16::try_from(visible.len().max(1)).unwrap_or(u16::MAX);
-        let height = wanted
-            .saturating_add(POPUP_CHROME)
-            .min(screen.height.saturating_sub(2).max(1));
-        let area = Rect {
-            x: screen.x + (screen.width - width) / 2,
-            y: screen.y + (screen.height.saturating_sub(height)) / 2,
-            width,
-            height,
-        };
-        let room = usize::from(height.saturating_sub(POPUP_CHROME)).max(1);
+        let wanted = u16::try_from(visible.len().max(1))
+            .unwrap_or(u16::MAX)
+            .saturating_add(FILTER_ROWS);
+        let area = Window::new(TITLE)
+            .size(CONTENT_WIDTH, wanted)
+            .keys(&KEYS)
+            .open(frame, screen, &crate::theme::PALETTE);
+        let room = usize::from(area.height.saturating_sub(FILTER_ROWS)).max(1);
         let first = (self.selected + 1).saturating_sub(room);
         let mut lines = vec![Line::from(format!("{FILTER_LABEL}{}", self.filter))];
         if visible.is_empty() {
@@ -249,11 +247,7 @@ impl Picker {
             };
             lines.push(Line::from(Span::styled(Self::line(row), style)));
         }
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Paragraph::new(lines).block(crate::theme::panel(TITLE)),
-            area,
-        );
+        frame.render_widget(Paragraph::new(lines), area);
     }
 }
 
@@ -563,7 +557,7 @@ mod tests {
         );
 
         // Act
-        let shown = screen(110, 6, |frame| picker.render(frame, frame.area()));
+        let shown = screen(110, 8, |frame| picker.render(frame, frame.area()));
 
         // Assert
         assert!(!shown.contains('\u{1b}'), "{shown:?}");
@@ -606,6 +600,31 @@ mod tests {
         assert_eq!(age_text(NOW, NOW - 60_000), "1m ago");
         assert_eq!(age_text(NOW, NOW - 3_600_000), "1h ago");
         assert_eq!(age_text(NOW, NOW - 86_400_000 * 3), "3d ago");
+    }
+
+    #[test]
+    fn the_screen_behind_the_window_fades_but_stays_in_view() {
+        // Arrange
+        let picker = mixed();
+
+        // Act
+        let behind = crate::test_support::cell_behind(|frame| picker.render(frame, frame.area()));
+
+        // Assert
+        assert_eq!(behind.symbol(), "t");
+        assert!(!behind.modifier.contains(Modifier::BOLD), "{behind:?}");
+    }
+
+    #[test]
+    fn the_keys_are_on_the_last_row_of_the_window() {
+        // Arrange
+        let picker = mixed();
+
+        // Act
+        let shown = screen(110, 16, |frame| picker.render(frame, frame.area()));
+
+        // Assert
+        assert!(shown.contains("Enter resume   Esc close"), "{shown}");
     }
 
     #[test]

@@ -8,10 +8,15 @@ use ratatui::Frame;
 use std::cell::Cell;
 
 use ratatui::layout::{Position, Rect};
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-const PROMPT: &str = "> ";
+use crate::theme::{self, PALETTE};
+
+const PROMPT: &str = "❯ ";
+const PLACEHOLDER: &str = "Describe a task, or type /help";
 const CONTINUATION: &str = "  ";
 /// The most rows the prompt takes before it scrolls.
 pub const MAX_ROWS: u16 = 6;
@@ -418,17 +423,23 @@ impl Input {
         let cursor_row = self.cursor_row(&rows);
         let height = usize::from(area.height).max(1);
         let first = (cursor_row + 1).saturating_sub(height);
-        let lines: Vec<String> = rows
+        let lines: Vec<Line> = rows
             .iter()
             .enumerate()
             .skip(first)
             .take(height)
             .map(|(at, row)| {
                 let prefix = if at == 0 { PROMPT } else { CONTINUATION };
-                format!("{prefix}{}", &self.text[row.start..row.end])
+                let text = if self.text.is_empty() && room > PLACEHOLDER.width() {
+                    Span::styled(PLACEHOLDER, theme::quiet())
+                } else {
+                    Span::raw(&self.text[row.start..row.end])
+                };
+                let mark = theme::ink(PALETTE.hi).add_modifier(Modifier::BOLD);
+                Line::from(vec![Span::styled(prefix, mark), text])
             })
             .collect();
-        frame.render_widget(Paragraph::new(lines.join("\n")), area);
+        frame.render_widget(Paragraph::new(lines), area);
         if focused && area.width > 0 && area.height > 0 {
             let column = self.text[rows[cursor_row].start..self.cursor].width();
             let x = area.x + u16::try_from(PROMPT.width() + column).unwrap_or(u16::MAX);
@@ -522,7 +533,7 @@ mod tests {
 
         // Assert
         assert_eq!(input.text(), "hi q");
-        assert_eq!(draw(&input, 10, 1), "> hi q    ");
+        assert_eq!(draw(&input, 10, 1), "❯ hi q    ");
     }
 
     #[test]
@@ -895,7 +906,7 @@ mod tests {
 
         // Assert
         assert_eq!(rows, 3);
-        assert_eq!(shown, "> abcd \n  efgh \n  ij   ");
+        assert_eq!(shown, "❯ abcd \n  efgh \n  ij   ");
     }
 
     #[test]
@@ -1048,7 +1059,7 @@ mod tests {
             shown.lines().last().unwrap().starts_with("  end"),
             "{shown}"
         );
-        assert!(!shown.contains("> 0"), "{shown}");
+        assert!(!shown.contains("❯ 0"), "{shown}");
     }
 
     #[test]

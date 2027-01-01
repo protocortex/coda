@@ -3,8 +3,11 @@
 //! The model's todo list as the lines drawn above the prompt.
 
 use coda_protocol::events::{TodoItem, TodoStatus};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Line;
 
 use crate::permission::sanitize_line;
+use crate::theme::{self, PALETTE};
 
 /// Most item lines drawn; the rest are counted in one more line.
 pub const MAX_ROWS: usize = 6;
@@ -22,11 +25,26 @@ pub fn lines(items: &[TodoItem]) -> Vec<String> {
 
 fn line(item: &TodoItem) -> String {
     let mark = match item.status {
-        TodoStatus::Pending => ' ',
-        TodoStatus::InProgress => '~',
-        TodoStatus::Done => 'x',
+        TodoStatus::Pending => '○',
+        TodoStatus::InProgress => '●',
+        TodoStatus::Done => '✓',
     };
-    format!("[{mark}] {}", sanitize_line(&item.text))
+    format!("{mark} {}", sanitize_line(&item.text))
+}
+
+/// [`lines`] in the colors of their status.
+#[must_use]
+pub fn styled(items: &[TodoItem]) -> Vec<Line<'static>> {
+    let styles = items.iter().take(MAX_ROWS).map(|item| match item.status {
+        TodoStatus::Pending => Style::default(),
+        TodoStatus::InProgress => theme::ink(PALETTE.hi).add_modifier(Modifier::BOLD),
+        TodoStatus::Done => theme::quiet().add_modifier(Modifier::CROSSED_OUT),
+    });
+    lines(items)
+        .into_iter()
+        .zip(styles.chain(std::iter::once(theme::quiet())))
+        .map(|(line, style)| Line::styled(line, style))
+        .collect()
 }
 
 #[cfg(test)]
@@ -49,7 +67,7 @@ mod tests {
             item(3, "ship", TodoStatus::Pending),
         ];
 
-        assert_eq!(lines(&items), ["[x] plan", "[~] build", "[ ] ship"]);
+        assert_eq!(lines(&items), ["✓ plan", "● build", "○ ship"]);
     }
 
     #[test]

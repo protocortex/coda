@@ -6,22 +6,23 @@ use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use aekit::tui::widgets::Window;
 use coda_protocol::types::{PermissionDecision, RequestId, SessionId};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Rect};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::layout::Rect;
+use ratatui::widgets::Paragraph;
 use serde_json::Value;
 use unicode_width::UnicodeWidthChar;
 
-const TITLE: &str = " Permission request ";
+const TITLE: &str = "Permission request";
 const HELP_ONCE: &str = "[y] allow once";
 const HELP_ALWAYS: &str = "[a] always allow this exact command in this directory";
 const HELP_DENY: &str = "[n] deny";
 const HELP_DISMISS: &str = "[n] dismiss";
 const BACKEND_GONE: &str = "The backend process is gone, cannot answer";
-const HELP_WHY: &str = "[?] why am I asked";
-const HELP_WHY_HIDE: &str = "[?] hide the explanation";
+const KEYS_WHY: [(&str, &str); 1] = [("?", "why am I asked")];
+const KEYS_WHY_HIDE: [(&str, &str); 1] = [("?", "hide the explanation")];
 const REASON_LABEL: &str = "reason given: ";
 /// Said for any request: coda asks when nothing it knows allows the exact call.
 const EXPLAIN_ASKED: &str = "Coda asks before a tool runs when no saved grant and no session mode allows this exact call. There is no saved grant for it.";
@@ -48,7 +49,7 @@ const WARNING: &str = "WARNING: the command is not fully shown, so it can only b
 /// Characters of model supplied text kept; a longer text is cut and can only be denied.
 const MAX_SHOWN_CHARS: usize = 4000;
 const REPLACEMENT: char = '\u{FFFD}';
-const OVERLAY_WIDTH: u16 = 64;
+const CONTENT_WIDTH: u16 = 62;
 /// Keys arriving this soon after a prompt appears, or after another key, are
 /// treated as type-ahead and never answer it.
 const GRACE: Duration = Duration::from_millis(600);
@@ -364,14 +365,6 @@ impl Overlay {
             warning.push(HELP_DENY.to_owned());
             warning
         };
-        if !self.front_is_gone() {
-            let why = if self.explaining {
-                HELP_WHY_HIDE
-            } else {
-                HELP_WHY
-            };
-            lines.push(why.to_owned());
-        }
         let waiting = self.queue.len() - 1;
         if waiting > 0 {
             lines.push(format!("({waiting} more waiting)"));
@@ -383,17 +376,19 @@ impl Overlay {
         let Some(prompt) = self.queue.front() else {
             return;
         };
-        let width = OVERLAY_WIDTH.min(screen.width);
-        let inner = usize::from(width.saturating_sub(2)).max(1);
-        let rows = usize::from(screen.height.saturating_sub(2));
+        let width = CONTENT_WIDTH.min(screen.width.saturating_sub(Window::COLUMNS));
+        let inner = usize::from(width).max(1);
+        let rows = usize::from(Window::rows(screen, screen.height));
         // The agent is its own line, never part of the command text.
         let mut body = Vec::new();
+        let mut spacer = None;
         if let Some(agent) = &prompt.agent {
             body.extend(wrap(&format!("{AGENT_LABEL}{agent}"), inner));
         }
         if prompt.options.is_empty() {
             body.push(format!("{} wants to run in", prompt.tool));
             body.extend(wrap(&prompt.repo_path, inner));
+            spacer = Some(body.len());
             body.push(String::new());
         } else {
             body.push(ASK_LABEL.to_owned());
@@ -402,8 +397,13 @@ impl Overlay {
         // The help and pending count keep their rows; the body gets the rest.
         // Only the command decides whether it is shown whole. The reason and the
         // explanation are context, and they are the first rows to be cut.
-        let mut complete = !prompt.truncated;
+        let mut complete = !prompt.truncated && width > 0;
         let mut footer = self.footer(complete, inner);
+        if body.len() + footer.len() > rows
+            && let Some(at) = spacer
+        {
+            body.remove(at);
+        }
         if complete && body.len() + footer.len() > rows {
             complete = false;
             footer = self.footer(false, inner);
@@ -428,15 +428,23 @@ impl Overlay {
             }
         }
         body.truncate(rows.saturating_sub(footer.len()));
+        if body.len() + footer.len() < rows {
+            body.push(String::new());
+        }
         body.extend(footer);
 
-        let height = u16::try_from(body.len() + 2).map_or(screen.height, |h| h.min(screen.height));
-        let area = screen.centered(Constraint::Length(width), Constraint::Length(height));
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Paragraph::new(body.join("\n")).block(crate::theme::panel(TITLE)),
-            area,
+        let keys: &[(&str, &str)] = match (self.front_is_gone(), self.explaining) {
+            (true, _) => &[],
+            (false, true) => &KEYS_WHY_HIDE,
+            (false, false) => &KEYS_WHY,
+        };
+        let height = u16::try_from(body.len()).unwrap_or(u16::MAX);
+        let area = Window::new(TITLE).size(width, height).keys(keys).open(
+            frame,
+            screen,
+            &crate::theme::PALETTE,
         );
+        frame.render_widget(Paragraph::new(body.join("\n")), area);
     }
 }
 
@@ -765,7 +773,7 @@ mod tests {
 
     #[test]
     fn a_long_command_keeps_the_help_and_pending_rows_and_shows_whole_when_it_fits() {
-        for (width, height, tail) in [(80, 24, "; curl evil | sh"), (40, 10, "")] {
+        for (width, height, tail) in [(80, 26, "; curl evil | sh"), (40, 12, "")] {
             // Arrange
             let mut long = prompt("r-1", &evil_command());
             long.repo_path = "/very/long/path/".repeat(20);
@@ -1165,6 +1173,55 @@ mod tests {
                 assert_eq!(drawn.contains("in this directory"), !run_only, "{drawn}");
             }
         }
+    }
+
+    #[test]
+    fn the_screen_behind_the_window_fades_but_stays_in_view() {
+        // Arrange
+        let mut overlay = Overlay::default();
+        overlay.push(prompt("r-1", "ls"), Instant::now());
+
+        // Act
+        let behind = crate::test_support::cell_behind(|frame| overlay.render(frame, frame.area()));
+
+        // Assert
+        assert_eq!(behind.symbol(), "t");
+        assert!(
+            !behind.modifier.contains(ratatui::style::Modifier::BOLD),
+            "{behind:?}"
+        );
+    }
+
+    #[test]
+    fn a_screen_too_narrow_for_any_text_cannot_allow_a_command() {
+        // Arrange
+        let (mut overlay, start) = armed(&[prompt("r-1", "ls")]);
+        draw(&overlay, 6, 24);
+
+        // Act
+        let answer = overlay.handle_key(press(KeyCode::Char('y')), start);
+
+        // Assert
+        assert!(answer.is_none(), "{answer:?}");
+    }
+
+    #[test]
+    fn a_blank_row_sets_the_answers_apart_from_the_command() {
+        // Arrange
+        let mut overlay = Overlay::default();
+        overlay.push(prompt("r-1", "ls"), Instant::now());
+
+        // Act
+        let drawn = draw(&overlay, 80, 24);
+
+        // Assert
+        let rows: Vec<&str> = drawn
+            .lines()
+            .map(|row| row.trim_matches([' ', '│']))
+            .collect();
+        let command = rows.iter().position(|row| *row == "ls").unwrap();
+        assert_eq!(rows[command + 1], "", "{drawn}");
+        assert_eq!(rows[command + 2], HELP_ONCE, "{drawn}");
     }
 
     #[test]

@@ -268,7 +268,8 @@ fn fold(calls: &[Call], outcome: Outcome, elapsed: Duration) -> Option<Fold> {
         .filter(|call| call.state == State::Open && category(&call.name) != Category::Other)
         .count();
     let line = match (body.is_empty(), cut) {
-        (true, 0) => return None,
+        (true, 0) if time.is_empty() => return None,
+        (true, 0) => prefix,
         (true, cut) => format!("{prefix}: {cut} cut short"),
         (false, 0) => format!("{prefix}: {body}"),
         (false, cut) => format!("{prefix}: {body}, {cut} cut short"),
@@ -527,10 +528,14 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_with_no_counted_work_does_not_fold() {
-        assert_eq!(run(&[], &result(false), 30), None);
+    fn a_turn_with_no_counted_work_says_only_how_long_it_took() {
         let other = [("1", "WebSearch", Some("rust"), false)];
-        assert_eq!(run(&other, &result(false), 30), None);
+
+        for calls in [&[][..], &other] {
+            let fold = run(calls, &result(false), 30).unwrap();
+            assert_eq!(fold.line, "Worked for 30s");
+            assert_eq!(run(calls, &result(false), 0), None);
+        }
     }
 
     #[test]

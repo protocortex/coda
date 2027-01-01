@@ -140,7 +140,7 @@ fn assert_restored_after_the_last_draw(written: &str) {
             .rfind(needle)
             .unwrap_or_else(|| panic!("missing {needle:?}"))
     };
-    let drawn = written.find("coda").expect("the UI was never drawn");
+    let drawn = written.find("Coda").expect("the UI was never drawn");
     assert!(written.find(ENTER_ALTERNATE_SCREEN).unwrap() < drawn);
     for restore in [SHOW_CURSOR, PASTE_OFF, LEAVE_ALTERNATE_SCREEN] {
         assert!(at(restore) > drawn, "{restore:?} came before the last draw");

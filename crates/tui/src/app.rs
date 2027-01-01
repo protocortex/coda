@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use aekit::tui::widgets::KeyHints;
 use coda_abilities::{AbilityHandler, AbilityPolicy, all};
 use coda_config::config::AbilityTarget;
 use coda_config::tui::NotifyMode;
@@ -17,9 +18,12 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Position};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use tokio::sync::mpsc::UnboundedSender;
+use unicode_width::UnicodeWidthStr;
 
 use crate::activity::{self, Stage};
 use crate::cache_hint::{self, CacheHint};
@@ -35,6 +39,7 @@ use crate::permission::{Overlay, PermissionPrompt, sanitize_line};
 use crate::picker::{self, Picker};
 use crate::sessions::LinkCommand;
 use crate::status::{Status, mode_name};
+use crate::theme::{self, PALETTE};
 use crate::todos;
 use crate::work::WorkLog;
 
@@ -48,7 +53,28 @@ const NOTIFY_CRASHED: &str = "backend crashed";
 const NOTIFY_LOST: &str = "connection lost";
 /// Longest tool name put in a notification, in characters.
 const NOTIFY_TOOL_CHARS: usize = 40;
-const TITLE: &str = " coda (/quit to exit) ";
+const NAME: &str = "Coda";
+/// The coda sign, which marks the last part of a piece of music.
+const LOGO: [&str; 3] = ["╭┼╮", "┼┼┼", "╰┼╯"];
+const FIRST_STEPS: [(&str, &str); 2] = [("/help", "commands"), ("@", "add a file")];
+const KEYS: [(&str, &str); 5] = [
+    ("/help", "commands"),
+    ("ctrl+k", "sessions"),
+    ("ctrl+o", "details"),
+    ("ctrl+s", "stash"),
+    ("ctrl+d", "quit"),
+];
+const STOP_HINT: &str = "ctrl+c to stop";
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPINNER_STEP: Duration = Duration::from_millis(100);
+/// The columns left of the lines around the prompt, to line up with its text.
+const INSET: u16 = 2;
+/// The fewest rows a screen needs before the prompt gets rules around it, and
+/// before the transcript gets a blank row under it.
+const MIN_RULED_ROWS: u16 = 10;
+const MIN_ROOMY_ROWS: u16 = 16;
+/// The line in front of the folder on the rule over the prompt.
+const RULE_LEAD: usize = 3;
 /// How long after an idle Ctrl+C a second one still quits.
 const QUIT_CONFIRM_WINDOW: Duration = Duration::from_secs(2);
 const QUIT_CONFIRM_NOTICE: &str = "Press Ctrl+C again to quit.";
@@ -207,9 +233,11 @@ pub struct App {
 impl App {
     #[must_use]
     pub fn new() -> Self {
+        let mut chat = Chat::new();
+        chat.set_header(header(None));
         Self {
             connection: ConnectionState::Connecting,
-            chat: Chat::new(),
+            chat,
             input: Input::new(),
             picker: None,
             diff_view: None,
@@ -316,6 +344,7 @@ impl App {
             }
             LinkEvent::SessionStarted(info) => {
                 self.chat.clear();
+                self.chat.set_header(header(Some(&info.cwd)));
                 self.todos.clear();
                 self.status.set_session(info.backend, info.model);
                 self.status.set_mode(info.mode);
@@ -443,7 +472,11 @@ impl App {
         }
         self.chat.apply(event);
         self.status.apply(event);
-        if let Some(fold) = self.work.apply(event, now) {
+        if let Some(mut fold) = self.work.apply(event, now) {
+            if let Some(model) = self.status.model() {
+                fold.line.push_str(" · ");
+                fold.line.push_str(model);
+            }
             self.chat.push_fold(fold);
         }
     }
@@ -1150,36 +1183,51 @@ impl App {
     fn render_at(&self, frame: &mut Frame, now: Instant) {
         let screen = frame.area();
         frame.buffer_mut().set_style(screen, crate::theme::base());
-        let live = self.work_line(now);
-        let todo_lines = todos::lines(&self.todos);
+        let live = self.live_line(now);
+        let todo_lines = todos::styled(&self.todos);
         let todo_rows = u16::try_from(todo_lines.len()).unwrap_or(u16::MAX);
-        let [body, todo_row, live_row, input, connection, status] = Layout::vertical([
+        let rule = u16::from(screen.height >= MIN_RULED_ROWS);
+        let space = u16::from(screen.height >= MIN_ROOMY_ROWS);
+        let live_space = if live.is_some() { space } else { 0 };
+        let [
+            body,
+            _,
+            todo_row,
+            live_row,
+            _,
+            top_rule,
+            input,
+            bottom_rule,
+            status,
+            hints,
+        ] = Layout::vertical([
             Constraint::Min(1),
+            Constraint::Length(space),
             Constraint::Length(todo_rows),
             Constraint::Length(u16::from(live.is_some())),
-            Constraint::Length(self.input.rows(frame.area().width)),
+            Constraint::Length(live_space),
+            Constraint::Length(rule),
+            Constraint::Length(self.input.rows(screen.width)),
+            Constraint::Length(rule),
             Constraint::Length(1),
             Constraint::Length(1),
         ])
-        .areas(frame.area());
-        let block = crate::theme::panel(TITLE);
-        let transcript = block.inner(body);
-        frame.render_widget(block, body);
-        self.chat.render(frame, transcript);
-        if !todo_lines.is_empty() {
-            frame.render_widget(Paragraph::new(todo_lines.join("\n")), todo_row);
-        }
+        .areas(screen);
+        self.chat.render(frame, body);
+        frame.render_widget(Paragraph::new(todo_lines), inset(todo_row));
         if let Some(live) = live {
-            frame.render_widget(Paragraph::new(live), live_row);
+            frame.render_widget(live, live_row);
         }
+        frame.render_widget(self.rule(top_rule.width, true), top_rule);
         self.input.render(
             frame,
             input,
             !self.overlay.is_active() && self.picker.is_none(),
         );
-        frame.render_widget(Paragraph::new(self.connection_text(now)), connection);
-        let activity = self.activity(now);
-        self.status.render_with(frame, status, activity.as_deref());
+        frame.render_widget(self.rule(bottom_rule.width, false), bottom_rule);
+        self.status.render(frame, inset(status));
+        let hints = inset(hints);
+        frame.render_widget(self.hint_line(now, hints.width), hints);
         self.overlay.render(frame, frame.area());
         if let Some(open) = self.picker.as_ref().filter(|_| !self.overlay.is_active()) {
             open.render(frame, frame.area());
@@ -1193,29 +1241,133 @@ impl App {
         }
     }
 
-    fn connection_text(&self, now: Instant) -> String {
+    /// What the running turn does, or that a prompt waits for an answer.
+    fn live_line(&self, now: Instant) -> Option<Line<'static>> {
+        let activity = self.activity(now);
+        let work = self.work_line(now);
+        if activity.is_none() && work.is_none() {
+            return None;
+        }
+        let elapsed = self
+            .work
+            .began()
+            .map_or(Duration::ZERO, |began| now.saturating_duration_since(began));
+        let step = elapsed.as_millis() / SPINNER_STEP.as_millis();
+        let frame = usize::try_from(step).unwrap_or(0) % SPINNER.len();
+        let accent = theme::ink(PALETTE.hi);
+        let mut spans = vec![Span::styled(format!("{} ", SPINNER[frame]), accent)];
+        let stoppable = activity.is_some() && self.stop.is_none();
+        let rest = [work, stoppable.then(|| STOP_HINT.to_owned())];
+        for (at, part) in activity
+            .into_iter()
+            .chain(rest.into_iter().flatten())
+            .enumerate()
+        {
+            spans.push(if at == 0 {
+                Span::styled(part, accent)
+            } else {
+                Span::styled(format!(" · {part}"), theme::quiet())
+            });
+        }
+        Some(Line::from(spans))
+    }
+
+    /// A line across the screen, with the folder of the session when `named`.
+    fn rule(&self, width: u16, named: bool) -> Line<'static> {
+        let width = usize::from(width);
+        let line = theme::ink(PALETTE.border);
+        let folder = self
+            .cwd
+            .as_deref()
+            .filter(|_| named)
+            .and_then(|cwd| Path::new(cwd).file_name())
+            .map(|name| format!(" {} ", sanitize_line(&name.to_string_lossy())))
+            .filter(|name| name.width() + RULE_LEAD < width);
+        match folder {
+            Some(name) => Line::from(vec![
+                Span::styled("─".repeat(RULE_LEAD), line),
+                Span::styled(name.clone(), theme::quiet()),
+                Span::styled("─".repeat(width - RULE_LEAD - name.width()), line),
+            ]),
+            None => Line::styled("─".repeat(width), line),
+        }
+    }
+
+    /// The last line of the screen: news about the link, or the keys to know.
+    fn hint_line(&self, now: Instant, width: u16) -> Line<'static> {
         let lost = matches!(self.connection, ConnectionState::Disconnected(_));
         if let Some((shown_at, hint)) = &self.hint
             && !lost
             && now.duration_since(*shown_at) <= QUIT_CONFIRM_WINDOW
         {
-            return hint.to_string();
-        }
-        if !lost
-            && matches!(self.connection, ConnectionState::Connected)
-            && let Some(line) = self.cache_hint_line(unix_ms())
-        {
-            return line;
+            return Line::styled(hint.to_string(), theme::ink(PALETTE.warn));
         }
         match &self.connection {
-            ConnectionState::Connecting => "Connecting to the daemon".to_owned(),
-            ConnectionState::Connected => "Connected to the daemon".to_owned(),
-            ConnectionState::Failed(reason) => format!("Not connected: {reason}"),
-            ConnectionState::Disconnected(reason) => {
-                format!("{LOST_DAEMON_HINT} Disconnected from the daemon: {reason}")
-            }
+            ConnectionState::Connecting => Line::styled("Connecting to the daemon", theme::quiet()),
+            ConnectionState::Connected => match self.cache_hint_line(unix_ms()) {
+                Some(line) => Line::styled(line, theme::ink(PALETTE.warn)),
+                None => key_line(usize::from(width)),
+            },
+            ConnectionState::Failed(reason) => Line::styled(
+                format!("Not connected: {reason}"),
+                theme::ink(PALETTE.error),
+            ),
+            ConnectionState::Disconnected(reason) => Line::styled(
+                format!("{LOST_DAEMON_HINT} Disconnected from the daemon: {reason}"),
+                theme::ink(PALETTE.error),
+            ),
         }
     }
+}
+
+/// As many of the keys as fit, the most useful first.
+fn key_line(width: usize) -> Line<'static> {
+    (0..=KEYS.len())
+        .rev()
+        .map(|count| KeyHints::new(&KEYS[..count]).line(&PALETTE))
+        .find(|line| line.width() <= width)
+        .unwrap_or_default()
+}
+
+fn inset(area: Rect) -> Rect {
+    Rect {
+        x: area.x + INSET.min(area.width),
+        width: area.width.saturating_sub(INSET),
+        ..area
+    }
+}
+
+/// What a transcript opens with: the name, the folder and the first steps.
+fn header(cwd: Option<&str>) -> Vec<Line<'static>> {
+    let accent = theme::ink(PALETTE.hi);
+    let name = vec![
+        Span::styled(NAME, accent.add_modifier(Modifier::BOLD)),
+        Span::styled(concat!(" v", env!("CARGO_PKG_VERSION")), theme::quiet()),
+    ];
+    let folder = cwd.map(|cwd| Span::styled(sanitize_line(&short_path(cwd)), theme::quiet()));
+    let steps = KeyHints::new(&FIRST_STEPS).line(&PALETTE).spans;
+    let mut lines: Vec<_> = LOGO
+        .into_iter()
+        .zip([name, folder.into_iter().collect(), steps])
+        .map(|(logo, text)| {
+            let mut spans = vec![Span::styled(format!("  {logo}  "), accent)];
+            spans.extend(text);
+            Line::from(spans)
+        })
+        .collect();
+    lines.insert(0, Line::default());
+    lines.push(Line::default());
+    lines
+}
+
+/// `path` with the home folder as `~`.
+fn short_path(path: &str) -> String {
+    let home = std::env::var("HOME").ok().filter(|home| !home.is_empty());
+    home.and_then(|home| Path::new(path).strip_prefix(home).ok())
+        .map_or_else(
+            || path.to_owned(),
+            |rest| Path::new("~").join(rest).display().to_string(),
+        )
 }
 
 fn unix_ms() -> i64 {
@@ -1315,7 +1467,7 @@ mod tests {
     }
 
     #[test]
-    fn a_connected_app_shows_that_it_is_connected() {
+    fn a_connected_app_shows_the_keys_to_know() {
         // Arrange
         let mut app = App::new();
 
@@ -1324,7 +1476,7 @@ mod tests {
 
         // Assert
         let screen = screen(&app);
-        assert!(screen.contains("Connected"), "{screen}");
+        assert!(screen.contains("/help commands"), "{screen}");
         assert!(!screen.contains("Connecting"), "{screen}");
     }
 
@@ -1637,7 +1789,7 @@ mod tests {
 
         // Assert
         let screen = screen(&app);
-        assert!(screen.contains("faux | m-1 | in 7 out 3"), "{screen}");
+        assert!(screen.contains("faux · m-1 · in 7 out 3"), "{screen}");
     }
 
     fn linked() -> (App, UnboundedReceiver<LinkCommand>) {
@@ -1710,10 +1862,10 @@ mod tests {
             vec![LinkCommand::Send("q hi".to_owned())]
         );
         assert!(!app.should_quit());
-        assert!(!screen(&app).contains("you: q hi"));
+        assert!(!screen(&app).contains("❯ q hi"));
         app.handle_event(LinkEvent::UserMessage("q hi".to_owned()));
         let screen = screen(&app);
-        assert!(screen.contains("you: q hi"), "{screen}");
+        assert!(screen.contains("❯ q hi"), "{screen}");
     }
 
     #[test]
@@ -1889,7 +2041,7 @@ mod tests {
         // Assert
         let shown = screen(&app);
         assert!(!shown.contains("old text"), "{shown}");
-        assert!(shown.contains("faux | m-1"), "{shown}");
+        assert!(shown.contains("faux · m-1"), "{shown}");
         assert!(shown.contains("could not send"), "{shown}");
     }
 
@@ -1944,7 +2096,7 @@ mod tests {
         // Assert
         let shown = tall_screen(&app);
         assert!(shown.contains("the daemon has no sessions"), "{shown}");
-        assert!(!shown.contains("Esc closes"), "{shown}");
+        assert!(!shown.contains("Enter resume"), "{shown}");
     }
 
     #[test]
@@ -1966,8 +2118,8 @@ mod tests {
 
         // Assert
         assert_eq!(asked, vec![LinkCommand::ListSessions]);
-        assert!(open.contains("Esc closes"), "{open}");
-        assert!(!closed.contains("Esc closes"), "{closed}");
+        assert!(open.contains("Enter resume"), "{open}");
+        assert!(!closed.contains("Enter resume"), "{closed}");
         assert_eq!(sent(&mut commands), Vec::<LinkCommand>::new());
     }
 
@@ -1993,7 +2145,7 @@ mod tests {
             vec![LinkCommand::Resume(SessionId::new("s-1"))]
         );
         assert_eq!(app.input.text(), "");
-        assert!(!tall_screen(&app).contains("Esc closes"));
+        assert!(!tall_screen(&app).contains("Enter resume"));
     }
 
     #[test]
@@ -2028,7 +2180,7 @@ mod tests {
         app.handle_key(press(KeyCode::Esc));
 
         // Assert
-        assert!(!tall_screen(&app).contains("Esc closes"));
+        assert!(!tall_screen(&app).contains("Enter resume"));
         assert_eq!(app.input.text(), "half a thought");
         assert_eq!(sent(&mut commands), Vec::<LinkCommand>::new());
     }
@@ -2881,7 +3033,7 @@ mod tests {
         app.handle_key(press(KeyCode::Enter));
 
         // Assert
-        assert!(shown.contains("> first"), "{shown}");
+        assert!(shown.contains("❯ first"), "{shown}");
         assert!(shown.contains("  second"), "{shown}");
         assert_eq!(before_enter, Vec::<LinkCommand>::new());
         assert_eq!(
@@ -3161,9 +3313,9 @@ mod tests {
 
         // Assert
         let rows: Vec<&str> = shown.lines().collect();
-        assert!(rows[rows.len() - 5].starts_with("> one"), "{shown}");
-        assert!(rows[rows.len() - 4].starts_with("  two"), "{shown}");
-        assert!(rows[rows.len() - 3].starts_with("  three"), "{shown}");
+        assert!(rows[rows.len() - 6].starts_with("❯ one"), "{shown}");
+        assert!(rows[rows.len() - 5].starts_with("  two"), "{shown}");
+        assert!(rows[rows.len() - 4].starts_with("  three"), "{shown}");
     }
 
     #[test]
@@ -3647,7 +3799,7 @@ mod tests {
 
         // Assert
         let shown = wide_screen(&app);
-        assert!(shown.contains("faux | claude-fast"), "{shown}");
+        assert!(shown.contains("faux · claude-fast"), "{shown}");
         assert!(shown.contains("model is now claude-fast"), "{shown}");
     }
 
@@ -3672,7 +3824,7 @@ mod tests {
             shown.contains("the transcript is not carried over to the new session"),
             "{shown}"
         );
-        assert!(shown.contains("anthropic | m-1"), "{shown}");
+        assert!(shown.contains("anthropic · m-1"), "{shown}");
     }
 
     fn screen_at(app: &App, now: Instant) -> String {
@@ -3703,19 +3855,15 @@ mod tests {
     }
 
     #[test]
-    fn the_title_fits_a_narrow_terminal_and_promises_only_what_is_true() {
-        // Arrange
-        let app = App::new();
-
-        // Act
-        let first_row = screen_at(&app, Instant::now())
-            .lines()
-            .next()
-            .unwrap()
-            .to_owned();
+    fn the_opening_lines_fit_a_narrow_terminal() {
+        // Arrange / Act
+        let header = header(Some("/work"));
 
         // Assert
-        assert!(first_row.contains(TITLE.trim()), "{first_row}");
+        assert!(
+            header.iter().all(|line| line.width() <= usize::from(WIDTH)),
+            "{header:#?}"
+        );
     }
 
     #[test]
@@ -4085,8 +4233,8 @@ mod tests {
         let cleared = screen(&app);
 
         // Assert
-        assert!(shown.contains("[x] plan"), "{shown}");
-        assert!(shown.contains("[~] build"), "{shown}");
+        assert!(shown.contains("✓ plan"), "{shown}");
+        assert!(shown.contains("● build"), "{shown}");
         assert!(!cleared.contains("plan"), "{cleared}");
     }
 
@@ -4118,7 +4266,7 @@ mod tests {
     }
 
     #[test]
-    fn a_running_turn_shows_working_with_its_time_on_the_status_line() {
+    fn a_running_turn_shows_working_with_its_time() {
         // Arrange
         let t0 = Instant::now();
         let (app, _commands) = working(t0);
@@ -4127,7 +4275,7 @@ mod tests {
         let shown = wide_screen_at(&app, t0 + Duration::from_secs(64));
 
         // Assert
-        assert!(shown.contains("| Working 1m 04s"), "{shown}");
+        assert!(shown.contains("Working 1m 04s · ctrl+c to stop"), "{shown}");
     }
 
     #[test]
@@ -4310,7 +4458,7 @@ mod tests {
         let mut app = app_with_lines(3);
 
         // Act
-        drag(&mut app, (6, 1), (4, 2));
+        drag(&mut app, (2, 4), (5, 5));
 
         // Assert
         assert_eq!(app.take_copy().as_deref(), Some("line 0\nline"));
@@ -4411,5 +4559,78 @@ mod tests {
         let shown = screen(&app);
         assert!(shown.contains("nope"), "{shown}");
         assert!(!shown.contains("Jump to latest"), "{shown}");
+    }
+
+    fn roomy(app: &App) -> Vec<String> {
+        crate::test_support::screen(100, 24, |frame| app.render(frame))
+            .lines()
+            .map(|row| row.trim_end().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_new_session_opens_with_the_name_the_folder_and_the_first_steps() {
+        // Arrange
+        let mut app = App::new();
+
+        // Act
+        app.handle_event(LinkEvent::SessionStarted(session("s-1")));
+
+        // Assert
+        let shown = roomy(&app).join("\n");
+        assert!(shown.contains("Coda"), "{shown}");
+        assert!(shown.contains(&session("s-1").cwd), "{shown}");
+        assert!(shown.contains("/help"), "{shown}");
+    }
+
+    #[test]
+    fn the_prompt_sits_between_two_rules_with_the_folder_on_the_first() {
+        // Arrange
+        let mut app = App::new();
+        let mut info = session("s-1");
+        info.cwd = "/work/orchard".to_owned();
+        app.handle_event(LinkEvent::SessionStarted(info));
+
+        // Act
+        let rows = roomy(&app);
+
+        // Assert
+        let at = rows.iter().position(|row| row.starts_with('❯')).unwrap();
+        assert!(rows[at - 1].starts_with("───"), "{rows:#?}");
+        assert!(rows[at - 1].contains(" orchard "), "{rows:#?}");
+        assert!(rows[at + 1].starts_with("───"), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_running_turn_says_what_it_does_and_how_to_stop_above_the_prompt() {
+        // Arrange
+        let (mut app, _commands) = linked();
+        type_line(&mut app, "go");
+
+        // Act
+        let rows = roomy(&app);
+
+        // Assert
+        let prompt = rows.iter().position(|row| row.starts_with('❯')).unwrap();
+        let live = rows.iter().position(|row| row.contains("Working")).unwrap();
+        assert!(live < prompt, "{rows:#?}");
+        assert!(rows[live].contains("ctrl+c to stop"), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_finished_turn_says_which_model_did_the_work() {
+        // Arrange
+        let (mut app, _commands) = linked();
+        app.set_session(BackendKind::Faux, Some("m-1".to_owned()));
+        let start = Instant::now();
+        app.work.begin(start);
+        app.turn_running = true;
+
+        // Act
+        app.handle_event_at(result_event(false), start + Duration::from_secs(4));
+
+        // Assert
+        let shown = roomy(&app).join("\n");
+        assert!(shown.contains("✻ Worked for 4s · m-1"), "{shown}");
     }
 }
