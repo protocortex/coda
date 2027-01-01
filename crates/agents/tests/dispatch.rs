@@ -10,9 +10,9 @@ use tempfile::TempDir;
 
 fn agent(name: &str, tools: &str) -> String {
     format!(
-        "+++\nname = \"{name}\"\n\
-         description = \"Does {name}. Use when asked. Do not use otherwise.\"\n\
-         tier = \"fast\"\neffort = \"low\"\ntools = [{tools}]\n+++\nprompt\n"
+        "---\nname: \"{name}\"\n\
+         description: \"Does {name}. Use when asked. Do not use otherwise.\"\n\
+         tier: \"fast\"\neffort: \"low\"\ntools: [{tools}]\n---\nprompt\n"
     )
 }
 
@@ -172,7 +172,7 @@ fn a_project_file_that_only_lost_a_setting_still_runs() {
 fn a_problem_in_another_file_does_not_stop_an_agent() {
     // Arrange
     let other = agent("ghost", "\"nope\"");
-    let command_like = "+++\nbroken";
+    let command_like = "---\nbroken";
     let catalog = catalog_of(&[("ghost.md", other)], &[]);
     let dir = TempDir::new().unwrap();
     fs::create_dir_all(dir.path().join("commands")).unwrap();

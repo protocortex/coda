@@ -18,7 +18,7 @@ const EDITED_BODY: &str = "EDITED-BODY-MARKER skip the lint";
 const USER_BODY: &str = "USER-BODY-MARKER fill every field";
 
 pub(super) fn skill_file(name: &str, description: &str, body: &str) -> String {
-    format!("+++\nname = \"{name}\"\ndescription = {description:?}\n+++\n{body}\n")
+    format!("---\nname: \"{name}\"\ndescription: {description:?}\n---\n{body}\n")
 }
 
 pub(super) fn write(root: &Path, rel: &str, text: &str) {
@@ -253,9 +253,9 @@ async fn a_sub_agent_is_not_offered_the_skill_tool() {
     let mut rig = Rig::new(Mode::Default, &script);
     let pdf = skill_file("pdf", "Fills in PDF forms.", USER_BODY);
     write(&rig.home(), "skills/pdf.md", &pdf);
-    let scout = "+++\nname = \"scout\"\n\
-        description = \"Looks around. Use when asked. Do not use otherwise.\"\n\
-        tier = \"fast\"\neffort = \"low\"\ntools = [\"read\", \"grep\"]\n+++\nYou are a scout.\n";
+    let scout = "---\nname: \"scout\"\n\
+        description: \"Looks around. Use when asked. Do not use otherwise.\"\n\
+        tier: \"fast\"\neffort: \"low\"\ntools: [\"read\", \"grep\"]\n---\nYou are a scout.\n";
     write(&rig.home(), "agents/scout.md", scout);
 
     // Act

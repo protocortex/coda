@@ -17,13 +17,12 @@ use coda_store::Store;
 use common::{FauxRig as Rig, Outcome, cli, cli_reading, faux_rig};
 use serde_json::{Value, json};
 
-const REVIEW: &str = "+++\nname = \"review\"\ndescription = \"Reviews a change.\"\n+++\n\
+const REVIEW: &str = "---\nname: \"review\"\ndescription: \"Reviews a change.\"\n---\n\
     Review $ARGUMENTS and report problems only.\n";
-const ASK: &str = "+++\nname = \"ask\"\ndescription = \"Asks.\"\n+++\n$ARGUMENTS\n";
-const STATUS: &str = "+++\nname = \"status\"\ndescription = \"Summarizes.\"\n+++\n\
+const ASK: &str = "---\nname: \"ask\"\ndescription: \"Asks.\"\n---\n$ARGUMENTS\n";
+const STATUS: &str = "---\nname: \"status\"\ndescription: \"Summarizes.\"\n---\n\
     Summarize the repository.\n";
-const DEPLOY: &str =
-    "+++\nname = \"deploy\"\ndescription = \"Ships it.\"\n+++\nDeploy $ARGUMENTS\n";
+const DEPLOY: &str = "---\nname: \"deploy\"\ndescription: \"Ships it.\"\n---\nDeploy $ARGUMENTS\n";
 
 /// A rig whose faux provider answers once.
 fn rig() -> Rig {

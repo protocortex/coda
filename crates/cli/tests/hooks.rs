@@ -154,7 +154,7 @@ async fn a_hooks_key_in_a_definition_file_is_reported_and_the_file_is_not_loaded
     std::fs::create_dir(repo.path().join(".git")).unwrap();
     let commands = repo.path().join(".coda/commands");
     std::fs::create_dir_all(&commands).unwrap();
-    let text = "+++\nname = \"ping\"\ndescription = \"d\"\nhooks = [\"exit 0\"]\n+++\nbody\n";
+    let text = "---\nname: \"ping\"\ndescription: \"d\"\nhooks: [\"exit 0\"]\n---\nbody\n";
     std::fs::write(commands.join("ping.md"), text).unwrap();
     let ctx = context(repo.path());
 

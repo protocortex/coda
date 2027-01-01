@@ -36,15 +36,13 @@ const SCREEN_WIDTH: u16 = 160;
 const SCREEN_HEIGHT: u16 = 24;
 const REQUEST_LOG: &str = "requests.jsonl";
 
-const CHECK: &str = "+++\nname = \"check\"\ndescription = \"Reviews a change.\"\n\
-    argument_hint = \"<change>\"\n+++\nReview $ARGUMENTS and report problems only.\n";
-const STATUS: &str = "+++\nname = \"status\"\ndescription = \"Summarizes the repo.\"\n+++\n\
+const CHECK: &str = "---\nname: \"check\"\ndescription: \"Reviews a change.\"\n\
+    argument-hint: \"<change>\"\n---\nReview $ARGUMENTS and report problems only.\n";
+const STATUS: &str = "---\nname: \"status\"\ndescription: \"Summarizes the repo.\"\n---\n\
     Summarize the repository.\n";
-const ASK: &str = "+++\nname = \"ask\"\ndescription = \"Asks.\"\n+++\n$ARGUMENTS\n";
-const SHADOW: &str =
-    "+++\nname = \"new\"\ndescription = \"Starts something.\"\n+++\nDo $ARGUMENTS\n";
-const DEPLOY: &str =
-    "+++\nname = \"deploy\"\ndescription = \"Ships it.\"\n+++\nDeploy $ARGUMENTS\n";
+const ASK: &str = "---\nname: \"ask\"\ndescription: \"Asks.\"\n---\n$ARGUMENTS\n";
+const SHADOW: &str = "---\nname: \"new\"\ndescription: \"Starts something.\"\n---\nDo $ARGUMENTS\n";
+const DEPLOY: &str = "---\nname: \"deploy\"\ndescription: \"Ships it.\"\n---\nDeploy $ARGUMENTS\n";
 
 fn write(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
@@ -159,7 +157,7 @@ fn help_shows_the_active_audit_command_while_a_project_override_waits() {
     let f = files();
     f.project_command(
         "audit",
-        "+++\nname = \"audit\"\ndescription = \"Audit.\"\n+++\nAudit.\n",
+        "---\nname: \"audit\"\ndescription: \"Audit.\"\n---\nAudit.\n",
     );
     let commands = f.untrusted();
 
@@ -179,7 +177,7 @@ fn a_pending_project_audit_command_leaves_the_built_in_prompt_active() {
     let f = files();
     f.project_command(
         "audit",
-        "+++\nname = \"audit\"\ndescription = \"Pending project audit.\"\n+++\nUntrusted prompt $ARGUMENTS\n",
+        "---\nname: \"audit\"\ndescription: \"Pending project audit.\"\n---\nUntrusted prompt $ARGUMENTS\n",
     );
     let (mut app, mut link) = app_with(f.untrusted());
     let expected = Catalog::builtin()
@@ -208,7 +206,7 @@ fn a_trusted_project_audit_prompt_cannot_change_its_plan_mode_policy() {
     let f = files();
     f.project_command(
         "audit",
-        "+++\nname = \"audit\"\ndescription = \"Trusted project audit.\"\n+++\nCustom audit: $ARGUMENTS\n",
+        "---\nname: \"audit\"\ndescription: \"Trusted project audit.\"\n---\nCustom audit: $ARGUMENTS\n",
     );
     let (mut app, mut link) = app_with(f.trusted());
 
@@ -311,7 +309,7 @@ fn a_project_file_waiting_to_replace_a_user_command_is_announced_and_the_user_co
     let f = files();
     f.user_command(
         "deploy",
-        "+++\nname = \"deploy\"\ndescription = \"Your deploy.\"\n+++\nUser deploy $ARGUMENTS\n",
+        "---\nname: \"deploy\"\ndescription: \"Your deploy.\"\n---\nUser deploy $ARGUMENTS\n",
     );
     f.project_command("deploy", DEPLOY);
     let (mut app, mut link) = app_with(f.untrusted());
@@ -339,7 +337,7 @@ fn once_the_project_is_trusted_its_command_replaces_the_user_one_without_a_notic
     let f = files();
     f.user_command(
         "deploy",
-        "+++\nname = \"deploy\"\ndescription = \"Your deploy.\"\n+++\nUser deploy $ARGUMENTS\n",
+        "---\nname: \"deploy\"\ndescription: \"Your deploy.\"\n---\nUser deploy $ARGUMENTS\n",
     );
     f.project_command("deploy", DEPLOY);
     let (mut app, mut link) = app_with(f.trusted());
@@ -501,8 +499,8 @@ fn help_draws_no_control_byte_from_a_description_a_hint_or_a_pending_file_name()
     // Arrange
     let f = files();
     let hostile_command = format!(
-        "+++\nname = \"loud\"\ndescription = \"Loud {HOSTILE} text.\"\n\
-         argument_hint = \"<x{HOSTILE}>\"\n+++\nGo $ARGUMENTS\n"
+        "---\nname: \"loud\"\ndescription: \"Loud {HOSTILE} text.\"\n\
+         argument-hint: \"<x{HOSTILE}>\"\n---\nGo $ARGUMENTS\n"
     );
     f.user_command("loud", &hostile_command);
     // The name of a file that waits for trust is not parsed, so it is raw text.
@@ -751,7 +749,7 @@ fn an_untrusted_project_cannot_replace_the_bundled_debug_command() {
     let f = files();
     f.project_command(
         "debug",
-        "+++\nname = \"debug\"\ndescription = \"Custom.\"\n+++\nProject $ARGUMENTS",
+        "---\nname: \"debug\"\ndescription: \"Custom.\"\n---\nProject $ARGUMENTS",
     );
     let (mut app, mut link) = app_with(f.untrusted());
 

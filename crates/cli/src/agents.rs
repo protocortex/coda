@@ -38,13 +38,16 @@ fn repo(ctx: &Context) -> Option<PathBuf> {
 }
 
 /// Reports every problem in the user and project files, trusted or not, since
-/// linting only reads them. Project files that are held back are named too,
-/// with the reason, but do not fail the lint.
+/// linting only reads them. Notes on what Coda does not use, and project files
+/// that are held back, are named too but do not fail the lint.
 fn lint(ctx: &Context, io: &mut Io<'_>) -> Result<ExitCode, CliError> {
     let repo = repo(ctx);
-    let problems = Catalog::check_all(ctx.dirs.base(), repo.as_deref());
-    for problem in &problems {
+    let report = Catalog::check_all(ctx.dirs.base(), repo.as_deref());
+    for problem in &report.problems {
         writeln!(io.err, "{}", printable(&problem.to_string()))?;
+    }
+    for note in &report.notes {
+        writeln!(io.err, "note: {}", printable(&note.to_string()))?;
     }
     if let Some(reason) = held_back(ctx, repo.as_deref())? {
         writeln!(
@@ -52,7 +55,7 @@ fn lint(ctx: &Context, io: &mut Io<'_>) -> Result<ExitCode, CliError> {
             "note: project definitions are not in use: {reason}; run `coda agents trust` after reviewing them"
         )?;
     }
-    if problems.is_empty() {
+    if report.problems.is_empty() {
         writeln!(io.out, "no problems found")?;
         return Ok(ExitCode::SUCCESS);
     }

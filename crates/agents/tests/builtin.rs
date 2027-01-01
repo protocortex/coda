@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use coda_agents::{
-    Catalog, Effort, PendingReason, Severity, Source, Tier, parse_report, trust_project,
+    Catalog, Effort, LintReport, PendingReason, Severity, Source, Tier, parse_report, trust_project,
 };
 use coda_store::Store;
 use tempfile::TempDir;
@@ -33,15 +33,15 @@ const NAMES: [&str; 7] = [
 
 fn agent(name: &str, tools: &str, body: &str) -> String {
     format!(
-        "+++
-name = \"{name}\"
+        "---
+name: \"{name}\"
 \
-         description = \"Does {name}. Use when asked. Do not use otherwise.\"
+         description: \"Does {name}. Use when asked. Do not use otherwise.\"
 \
-         tier = \"fast\"
-effort = \"low\"
-tools = [{tools}]
-+++
+         tier: \"fast\"
+effort: \"low\"
+tools: [{tools}]
+---
 {body}
 "
     )
@@ -82,7 +82,7 @@ fn the_built_in_agents_load_with_no_files_and_pass_the_lint_checks() {
     let names: Vec<&str> = catalog.agents().map(|e| e.def.name.as_str()).collect();
     assert_eq!(names, NAMES);
     assert!(catalog.agents().all(|e| e.source == Source::Builtin));
-    assert_eq!(lint, []);
+    assert_eq!(lint, LintReport::default());
 }
 
 #[test]
@@ -288,15 +288,15 @@ fn an_untrusted_project_file_leaves_the_built_in_alone() {
 /// A project `reviewer` file with the given tier and effort.
 fn reviewer_file(tier: &str, effort: &str) -> String {
     format!(
-        "+++
-name = \"reviewer\"
+        "---
+name: \"reviewer\"
 \
-         description = \"Does reviewer. Use when asked. Do not use otherwise.\"
+         description: \"Does reviewer. Use when asked. Do not use otherwise.\"
 \
-         tier = \"{tier}\"
-effort = \"{effort}\"
-tools = [\"read\"]
-+++
+         tier: \"{tier}\"
+effort: \"{effort}\"
+tools: [\"read\"]
+---
 Project prompt.
 "
     )
@@ -408,25 +408,25 @@ fn bundled_skills_run_as_commands_without_setup() {
 }
 
 #[test]
-fn an_override_replaces_only_its_own_kind() {
+fn a_user_skill_replaces_the_built_in_command_and_a_user_command_leaves_the_skill() {
     // Arrange
     let home = TempDir::new().unwrap();
     write(
         home.path(),
         "skills/debug.md",
-        "+++
-name = \"debug\"
-description = \"Custom\"
-+++
+        "---
+name: \"debug\"
+description: \"Custom\"
+---
 Trace the parser.",
     );
     write(
         home.path(),
         "commands/audit.md",
-        "+++
-name = \"audit\"
-description = \"Custom\"
-+++
+        "---
+name: \"audit\"
+description: \"Custom\"
+---
 Inspect dependencies.",
     );
 
@@ -435,7 +435,7 @@ Inspect dependencies.",
 
     // Assert
     assert_eq!(catalog.skill("debug").unwrap().source, Source::User);
-    assert_eq!(catalog.command("debug").unwrap().source, Source::Builtin);
+    assert_eq!(catalog.command("debug").unwrap().source, Source::User);
     assert_eq!(catalog.skill("audit").unwrap().source, Source::Builtin);
     assert_eq!(catalog.command("audit").unwrap().source, Source::User);
 }

@@ -290,9 +290,9 @@ async fn init_refuses_to_overwrite_an_existing_config() {
     assert_eq!(fs::read_to_string(&config_file).unwrap(), FAUX_ENABLED);
 }
 
-const CHECK_COMMAND: &str = "+++\nname = \"check\"\ndescription = \"Reviews a change.\"\n\
-    argument_hint = \"<change>\"\n+++\nReview $ARGUMENTS.\n";
-const DEPLOY_COMMAND: &str = "+++\nname = \"deploy\"\ndescription = \"Ships it.\"\n+++\nDeploy.\n";
+const CHECK_COMMAND: &str = "---\nname: \"check\"\ndescription: \"Reviews a change.\"\n\
+    argument-hint: \"<change>\"\n---\nReview $ARGUMENTS.\n";
+const DEPLOY_COMMAND: &str = "---\nname: \"deploy\"\ndescription: \"Ships it.\"\n---\nDeploy.\n";
 
 fn commands_note(base: &Path) -> String {
     let note = Dirs::from_base(base).run_dir().join(COMMANDS_MARKER);

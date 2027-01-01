@@ -20,7 +20,7 @@ const PDF_BODY: &str = "PDF-BODY-MARKER fill every field";
 const DEPLOY_BODY: &str = "DEPLOY-BODY-MARKER push to staging";
 
 fn skill(name: &str, description: &str, body: &str) -> String {
-    format!("+++\nname = \"{name}\"\ndescription = {description:?}\n+++\n{body}\n")
+    format!("---\nname: \"{name}\"\ndescription: {description:?}\n---\n{body}\n")
 }
 
 fn text_turn(text: &str) -> Value {

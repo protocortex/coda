@@ -58,7 +58,7 @@ impl SkillTool {
         let mut skills = BTreeMap::new();
         let mut index = String::new();
         let mut left_out = 0_usize;
-        for entry in catalog.skills() {
+        for entry in catalog.skills().filter(|entry| entry.def.model_invocable) {
             let line = index_line(&entry.def.name, &entry.def.description);
             // Stop at the first entry that does not fit, so what is listed is
             // always a prefix of the alphabetical order.

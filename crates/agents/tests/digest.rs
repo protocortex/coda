@@ -9,9 +9,9 @@ use coda_agents::{Catalog, PendingReason, revoke_project, trust_project};
 use coda_store::Store;
 use tempfile::TempDir;
 
-const AGENT: &str = "+++\nname = \"scout\"\n\
-    description = \"Finds code. Use when exploring. Do not use when editing.\"\n\
-    tier = \"fast\"\neffort = \"low\"\ntools = [\"read\"]\n+++\nExplore.\n";
+const AGENT: &str = "---\nname: \"scout\"\n\
+    description: \"Finds code. Use when exploring. Do not use when editing.\"\n\
+    tier: \"fast\"\neffort: \"low\"\ntools: [\"read\"]\n---\nExplore.\n";
 
 struct World {
     user: TempDir,
@@ -87,7 +87,7 @@ fn a_new_file_withdraws_trust_and_trusting_again_restores_it() {
     write(
         w.repo.path(),
         ".coda/skills/s.md",
-        "+++\nname = \"s\"\ndescription = \"d\"\n+++\nb",
+        "---\nname: \"s\"\ndescription: \"d\"\n---\nb",
     );
 
     // Act
@@ -109,7 +109,7 @@ fn a_removed_file_withdraws_trust() {
     write(
         w.repo.path(),
         ".coda/skills/s.md",
-        "+++\nname = \"s\"\ndescription = \"d\"\n+++\nb",
+        "---\nname: \"s\"\ndescription: \"d\"\n---\nb",
     );
     trust_project(&mut w.store, w.repo.path()).unwrap();
     fs::remove_file(w.repo.path().join(".coda/skills/s.md")).unwrap();

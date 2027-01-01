@@ -9,8 +9,8 @@ const DESCRIPTION: &str =
 
 fn agent_text(extra: &str) -> String {
     format!(
-        "+++\nname = \"reviewer\"\ndescription = \"{DESCRIPTION}\"\ntier = \"standard\"\n\
-         effort = \"high\"\ntools = [\"read\", \"grep\"]\n{extra}+++\nYou review diffs.\n"
+        "---\nname: \"reviewer\"\ndescription: \"{DESCRIPTION}\"\ntier: \"standard\"\n\
+         effort: \"high\"\ntools: [\"read\", \"grep\"]\n{extra}---\nYou review diffs.\n"
     )
 }
 
@@ -35,39 +35,33 @@ fn a_good_agent_parses_into_typed_fields() {
 }
 
 #[test]
-fn an_unknown_frontmatter_key_is_rejected() {
+fn an_unknown_header_key_does_not_stop_the_agent_loading() {
     // Arrange
-    let text = agent_text("colour = \"red\"\n");
+    let text = agent_text("colour: \"red\"\n");
 
     // Act
-    let issues = parse_agent(&text, "reviewer").unwrap_err();
+    let agent = parse_agent(&text, "reviewer");
 
     // Assert
-    assert!(
-        issues.iter().any(|i| i.message.contains("colour")),
-        "{issues:?}"
-    );
+    assert_eq!(agent.unwrap().name, "reviewer");
 }
 
 #[test]
 fn a_missing_field_is_rejected() {
     // Arrange
-    let text = agent_text("").replace("tier = \"standard\"\n", "");
+    let text = agent_text("").replace(&format!("description: \"{DESCRIPTION}\"\n"), "");
 
     // Act
-    let issues = parse_agent(&text, "reviewer").unwrap_err();
+    let result = parse_agent(&text, "reviewer");
 
     // Assert
-    assert!(
-        issues.iter().any(|i| i.message.contains("tier")),
-        "{issues:?}"
-    );
+    assert_eq!(fields(result), ["description"]);
 }
 
 #[test]
-fn a_model_id_in_an_agent_file_is_rejected() {
+fn a_model_that_coda_cannot_map_is_rejected() {
     // Arrange
-    let text = agent_text("model = \"claude-sonnet-4-5\"\n");
+    let text = agent_text("model: \"gpt-5\"\n");
 
     // Act
     let result = parse_agent(&text, "reviewer");
@@ -110,7 +104,7 @@ fn the_task_tool_cannot_be_allowed_to_an_agent_because_agents_cannot_nest() {
 }
 
 #[test]
-fn a_description_must_say_when_to_use_and_when_not_to() {
+fn a_description_without_when_to_use_still_loads() {
     // Arrange
     let text = agent_text("").replace(DESCRIPTION, "Reviews diffs.");
 
@@ -118,7 +112,7 @@ fn a_description_must_say_when_to_use_and_when_not_to() {
     let result = parse_agent(&text, "reviewer");
 
     // Assert
-    assert_eq!(fields(result), ["description"]);
+    assert_eq!(result.unwrap().name, "reviewer");
 }
 
 #[test]
@@ -145,9 +139,9 @@ fn text_without_frontmatter_is_rejected() {
 #[test]
 fn hook_keys_are_rejected_in_every_format() {
     // Arrange
-    let agent = agent_text("hooks = [\"x\"]\n");
-    let skill = "+++\nname = \"s\"\ndescription = \"d\"\npre_tool = \"x\"\n+++\nbody";
-    let command = "+++\nname = \"c\"\ndescription = \"d\"\nhook = \"x\"\n+++\nbody";
+    let agent = agent_text("hooks: [\"x\"]\n");
+    let skill = "---\nname: \"s\"\ndescription: \"d\"\npre_tool: \"x\"\n---\nbody";
+    let command = "---\nname: \"c\"\ndescription: \"d\"\nhook: \"x\"\n---\nbody";
 
     // Act and Assert
     assert_eq!(fields(parse_agent(&agent, "reviewer")), ["hooks"]);
@@ -158,9 +152,9 @@ fn hook_keys_are_rejected_in_every_format() {
 #[test]
 fn skills_and_commands_parse_with_an_optional_argument_hint() {
     // Arrange
-    let skill = "+++\nname = \"tdd\"\ndescription = \"Write tests first\"\n+++\nSteps";
+    let skill = "---\nname: \"tdd\"\ndescription: \"Write tests first\"\n---\nSteps";
     let command =
-        "+++\nname = \"fix\"\ndescription = \"Fix it\"\nargument_hint = \"<issue>\"\n+++\nDo it";
+        "---\nname: \"fix\"\ndescription: \"Fix it\"\nargument-hint: \"<issue>\"\n---\nDo it";
 
     // Act
     let skill = parse_skill(skill, "tdd").unwrap();

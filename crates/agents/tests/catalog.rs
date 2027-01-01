@@ -12,14 +12,14 @@ use coda_store::Store;
 use tempfile::TempDir;
 
 const MAX_BYTES: usize = 64 * 1024;
-const SKILL: &str = "+++\nname = \"s\"\ndescription = \"d\"\n+++\nb";
-const COMMAND: &str = "+++\nname = \"c\"\ndescription = \"d\"\n+++\nb";
+const SKILL: &str = "---\nname: \"s\"\ndescription: \"d\"\n---\nb";
+const COMMAND: &str = "---\nname: \"c\"\ndescription: \"d\"\n---\nb";
 
 fn agent(name: &str, prompt: &str, tools: &str) -> String {
     format!(
-        "+++\nname = \"{name}\"\n\
-         description = \"Does {name}. Use when asked. Do not use otherwise.\"\n\
-         tier = \"fast\"\neffort = \"low\"\ntools = [{tools}]\n+++\n{prompt}\n"
+        "---\nname: \"{name}\"\n\
+         description: \"Does {name}. Use when asked. Do not use otherwise.\"\n\
+         tier: \"fast\"\neffort: \"low\"\ntools: [{tools}]\n---\n{prompt}\n"
     )
 }
 
@@ -191,7 +191,7 @@ fn a_project_only_agent_is_usable_once_trusted() {
 fn a_hook_key_in_a_project_file_is_rejected_and_the_file_is_not_loaded() {
     // Arrange
     let f = fixture();
-    let text = agent("local", "p", "\"read\"").replace("+++\np", "hooks = [\"x\"]\n+++\np");
+    let text = agent("local", "p", "\"read\"").replace("---\np", "hooks: [\"x\"]\n---\np");
     write(f.repo.path(), ".coda/agents/local.md", &text);
 
     // Act
@@ -273,7 +273,7 @@ fn user_files_load_without_any_project() {
             .commands()
             .filter(|e| e.source == Source::User)
             .count(),
-        1
+        2
     );
     assert_eq!(catalog.pending(), []);
 }
@@ -438,7 +438,7 @@ fn a_symlinked_subfolder_is_refused() {
 }
 
 fn command(name: &str) -> String {
-    format!("+++\nname = \"{name}\"\ndescription = \"d\"\n+++\nDo $ARGUMENTS\n")
+    format!("---\nname: \"{name}\"\ndescription: \"d\"\n---\nDo $ARGUMENTS\n")
 }
 
 #[test]

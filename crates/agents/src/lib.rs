@@ -7,17 +7,19 @@
 mod builtin;
 mod catalog;
 mod commands;
+mod compat;
 mod definition;
 mod digest;
 mod dispatch;
 mod expand;
 mod frontmatter;
+mod header;
 mod result;
 mod skills;
 
 pub use catalog::{
-    Catalog, Entry, Kind, LoadProblem, PROJECT_DIR, Pending, PendingReason, Source, StoredTrust,
-    revoke_project, trust_project,
+    Catalog, Entry, Kind, LintReport, LoadProblem, Note, PROJECT_DIR, Pending, PendingReason,
+    Source, StoredTrust, revoke_project, trust_project,
 };
 pub use coda_config::routing::Tier;
 pub use commands::CommandLookupError;
