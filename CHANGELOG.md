@@ -8,6 +8,9 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Added
 
+- Claude Code skills, agents and commands load in Coda without conversion. Copy them into the matching folder and run `coda agents lint`, which prints a note for anything Coda leaves out. See `docs/agents.md`.
+- A skill can be a folder, `skills/<name>/SKILL.md`, and is also a slash command unless its header has `user-invocable: false`.
+
 - Document local code search and symbol lookup, including when to use `grep` and file reads if the symbol index is stale, empty or unavailable.
 
 - Define or replace TUI abilities in user `config.toml` with a built-in target, agent or command and matching policy. The catalog shows their source and policy. Project definitions remain subject to trust.
@@ -128,6 +131,9 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** agent, skill and command files use a YAML header between `---` lines. Files with a `+++` TOML header are refused with a message that says how to change them, and `argument_hint` is now `argument-hint`.
+- Project definitions need `coda agents trust` once more after this update, because the trust digest now covers the name of each definition.
+- A user skill with the name of a bundled command replaces that command.
 - The release workflow now unpacks each archive it builds and runs `scripts/smoke-binary.sh` on the binary inside: it must print its version and migrate a database written by schema version 1 to the current version without losing a session. A broken archive fails the run before publish. The Intel macOS archive is cross-built on an arm64 runner that cannot run it, so it is built and checked with `lipo` for its architecture but not run. See [docs/release.md](docs/release.md).
 - CI has a final `check` job that needs every other job and runs even when one fails or is cancelled. It fails unless every job succeeded (`scripts/ci-aggregate.sh`, tested by `scripts/tests/ci-aggregate.test.sh`), so branch protection can require `check` alone and a new job joins it by being added to `needs`. A job renamed or removed no longer leaves a stale required status.
 - Coda is now licensed under Apache-2.0. It was AGPL-3.0-only. Every source header, the workspace license field, `NOTICE`, `deny.toml` and the SPDX check use the new identifier.

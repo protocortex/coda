@@ -21,9 +21,10 @@ use tracing::{debug, warn};
 
 use crate::builtin;
 use crate::definition::{
-    AgentDef, CommandDef, Issue, SkillDef, parse_agent, parse_command, parse_skill,
+    AgentDef, CommandDef, Issue, SkillDef, read_agent, read_command, read_skill,
 };
 use crate::digest::digest_of;
+use crate::expand::ARGUMENTS_PLACEHOLDER;
 
 /// Directory inside a repository that holds project definitions.
 pub const PROJECT_DIR: &str = ".coda";
@@ -35,6 +36,12 @@ const EXTENSION: &str = "md";
 /// A definition larger than this is refused: prompts are small, and a project
 /// file is untrusted.
 const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
+
+/// The file a skill folder holds, as Agent Skills and Claude Code name it.
+const SKILL_FILE: &str = "SKILL.md";
+/// Shown once for a skill folder with files beside `SKILL.md`, which Coda never reads.
+const OTHER_FILES_NOTE: &str = "Coda loads only SKILL.md; other files in this folder, such as references or scripts, are not read";
+const HIDDEN_PREFIX: char = '.';
 
 /// Why a project file is not in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,20 +120,56 @@ pub struct Entry<T> {
     pub path: PathBuf,
 }
 
+/// Something a definition file has that Coda does not use. The file still
+/// loads with it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{}: {field}: {message}", path.display())]
+pub struct Note {
+    pub path: PathBuf,
+    /// The header field the note is about, or `body` for the prompt text.
+    pub field: String,
+    pub message: String,
+}
+
+impl Note {
+    fn new(path: &Path, field: &str, message: impl Into<String>) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            field: field.to_owned(),
+            message: message.into(),
+        }
+    }
+
+    fn from_issues(path: &Path, issues: Vec<Issue>) -> Vec<Self> {
+        issues
+            .into_iter()
+            .map(|i| Self::new(path, &i.field, i.message))
+            .collect()
+    }
+}
+
+/// What linting the definition files found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LintReport {
+    pub problems: Vec<LoadProblem>,
+    pub notes: Vec<Note>,
+}
+
 /// A project file that is not in use, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pending {
     pub kind: Kind,
     pub path: PathBuf,
     pub reason: PendingReason,
+    stem: String,
 }
 
 impl Pending {
-    /// The name the file would define: its file name without `.md`. The file
-    /// is not parsed, so the name is unchecked text from an untrusted project.
+    /// The name the file would define. The file is not parsed, so the name is
+    /// unchecked text from an untrusted project.
     #[must_use]
     pub fn name(&self) -> Option<&str> {
-        self.path.file_stem().and_then(|stem| stem.to_str())
+        Some(&self.stem)
     }
 }
 
@@ -165,22 +208,32 @@ pub(crate) struct DefinitionFile {
     pub text: String,
 }
 
+/// A definition file found in a folder, before it is read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listed {
+    pub kind: Kind,
+    pub path: PathBuf,
+    pub stem: String,
+}
+
 /// Everything read from one definitions directory.
 #[derive(Debug, Default)]
 pub(crate) struct Snapshot {
-    pub entries: Vec<(Kind, PathBuf)>,
+    pub listed: Vec<Listed>,
     pub files: Vec<DefinitionFile>,
     pub problems: Vec<LoadProblem>,
+    pub notes: Vec<Note>,
 }
 
 impl Snapshot {
-    /// Lists and reads the `.md` files under `dir/{agents,skills,commands}`.
+    /// Lists and reads the definitions under `dir/{agents,skills,commands}`:
+    /// `.md` files, and for skills also `<name>/SKILL.md` folders.
     pub fn take(dir: &Path) -> Self {
         let mut snapshot = Self::default();
         for kind in Kind::ALL {
             let sub_dir = dir.join(kind.folder());
-            let paths = match list_markdown(&sub_dir) {
-                Ok(paths) => paths,
+            let listed = match list_definitions(kind, &sub_dir, &mut snapshot) {
+                Ok(listed) => listed,
                 Err(e) => {
                     snapshot
                         .problems
@@ -188,28 +241,31 @@ impl Snapshot {
                     continue;
                 }
             };
-            for path in paths {
-                snapshot.entries.push((kind, path.clone()));
-                let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned)
-                else {
-                    snapshot.problems.push(LoadProblem::new(
-                        &path,
-                        "file name",
-                        "the name is not valid UTF-8",
-                    ));
+            let mut seen = BTreeSet::new();
+            for item in listed {
+                if !seen.insert(item.stem.clone()) {
+                    let message = format!(
+                        "another {} in this folder has the name `{}`; this one is skipped",
+                        kind.as_str(),
+                        item.stem
+                    );
+                    snapshot
+                        .problems
+                        .push(LoadProblem::new(&item.path, "name", message));
                     continue;
-                };
-                match read_definition(&path) {
+                }
+                match read_definition(&item.path) {
                     Ok(text) => snapshot.files.push(DefinitionFile {
                         kind,
-                        stem,
-                        path,
+                        stem: item.stem.clone(),
+                        path: item.path.clone(),
                         text,
                     }),
                     Err(message) => snapshot
                         .problems
-                        .push(LoadProblem::new(&path, "file", message)),
+                        .push(LoadProblem::new(&item.path, "file", message)),
                 }
+                snapshot.listed.push(item);
             }
         }
         snapshot
@@ -227,8 +283,11 @@ pub struct Catalog {
     agents: BTreeMap<String, Entry<AgentDef>>,
     skills: BTreeMap<String, Entry<SkillDef>>,
     commands: BTreeMap<String, Entry<CommandDef>>,
+    /// The names whose command came from a skill rather than a command file.
+    skill_commands: BTreeSet<String>,
     pending: Vec<Pending>,
     problems: Vec<LoadProblem>,
+    notes: Vec<Note>,
 }
 
 /// The digest of project files a user trusted, as the store holds it. Only the
@@ -294,12 +353,16 @@ impl Catalog {
         Self::load_with(user_dir, project_root, Admit::Trusted(trust.0.as_deref()))
     }
 
-    /// Every problem in the user and project files, trusted or not. Linting
-    /// reads the files but returns no definition, so nothing from an untrusted
-    /// project can be used through it.
+    /// Every problem and note in the user and project files, trusted or not.
+    /// Linting reads the files but returns no definition, so nothing from an
+    /// untrusted project can be used through it.
     #[must_use]
-    pub fn check_all(user_dir: &Path, project_root: Option<&Path>) -> Vec<LoadProblem> {
-        Self::load_with(user_dir, project_root, Admit::Everything).problems
+    pub fn check_all(user_dir: &Path, project_root: Option<&Path>) -> LintReport {
+        let catalog = Self::load_with(user_dir, project_root, Admit::Everything);
+        LintReport {
+            problems: catalog.problems,
+            notes: catalog.notes,
+        }
     }
 
     /// Only the definitions that ship in the binary.
@@ -428,10 +491,11 @@ impl Catalog {
                         .filter(|p| p.field == "directory"),
                 );
                 self.pending
-                    .extend(snapshot.entries.into_iter().map(|(kind, path)| Pending {
-                        kind,
-                        path,
+                    .extend(snapshot.listed.into_iter().map(|item| Pending {
+                        kind: item.kind,
+                        path: item.path,
                         reason,
+                        stem: item.stem,
                     }));
             }
         }
@@ -474,6 +538,13 @@ impl Catalog {
     #[must_use]
     pub fn problems(&self) -> &[LoadProblem] {
         &self.problems
+    }
+
+    /// What the files read but Coda does not use. Each note names the file
+    /// and the field; the file still loads.
+    #[must_use]
+    pub fn notes(&self) -> &[Note] {
+        &self.notes
     }
 
     /// A line that sends the user to `coda agents lint`, when any file had a
@@ -531,6 +602,7 @@ impl Catalog {
 
     fn absorb(&mut self, snapshot: Snapshot, source: Source) {
         self.problems.extend(snapshot.problems);
+        self.notes.extend(snapshot.notes);
         for file in snapshot.files {
             let DefinitionFile {
                 kind,
@@ -539,24 +611,67 @@ impl Catalog {
                 text,
             } = file;
             match kind {
-                Kind::Agent => match parse_agent(&text, &stem) {
-                    Ok(def) => self.add_agent(stem, Entry { def, source, path }),
+                Kind::Agent => match read_agent(&text, &stem) {
+                    Ok(parsed) => {
+                        self.notes.extend(Note::from_issues(&path, parsed.notes));
+                        self.add_agent(
+                            stem,
+                            Entry {
+                                def: parsed.def,
+                                source,
+                                path,
+                            },
+                        );
+                    }
                     Err(issues) => self.reject(&path, issues),
                 },
-                Kind::Skill => match parse_skill(&text, &stem) {
-                    Ok(def) => {
+                Kind::Skill => match read_skill(&text, &stem) {
+                    Ok(parsed) => {
+                        self.notes.extend(Note::from_issues(&path, parsed.notes));
+                        let def = parsed.def;
+                        if def.user_invocable && self.skill_may_give_command(&stem, source) {
+                            let command = command_of_skill(&def);
+                            self.commands.insert(
+                                stem.clone(),
+                                Entry {
+                                    def: command,
+                                    source,
+                                    path: path.clone(),
+                                },
+                            );
+                            self.skill_commands.insert(stem.clone());
+                        }
                         self.skills.insert(stem, Entry { def, source, path });
                     }
                     Err(issues) => self.reject(&path, issues),
                 },
-                Kind::Command => match parse_command(&text, &stem) {
-                    Ok(def) => {
-                        self.commands.insert(stem, Entry { def, source, path });
+                Kind::Command => match read_command(&text, &stem) {
+                    Ok(parsed) => {
+                        self.notes.extend(Note::from_issues(&path, parsed.notes));
+                        self.skill_commands.remove(&stem);
+                        self.commands.insert(
+                            stem,
+                            Entry {
+                                def: parsed.def,
+                                source,
+                                path,
+                            },
+                        );
                     }
                     Err(issues) => self.reject(&path, issues),
                 },
             }
         }
+    }
+
+    /// A skill gives its slash command unless a user or project command file
+    /// holds the name. It replaces a command another skill gave, and one that
+    /// ships in the binary.
+    fn skill_may_give_command(&self, name: &str, source: Source) -> bool {
+        self.commands.get(name).is_none_or(|held| {
+            self.skill_commands.contains(name)
+                || (held.source == Source::Builtin && source != Source::Builtin)
+        })
     }
 
     fn add_agent(&mut self, stem: String, incoming: Entry<AgentDef>) {
@@ -651,26 +766,123 @@ fn repo_key(project_root: &Path) -> String {
     project_root.display().to_string()
 }
 
-/// The `.md` files of `dir`, sorted. A missing directory holds none and a
-/// symlinked one is refused.
-fn list_markdown(dir: &Path) -> io::Result<Vec<PathBuf>> {
+/// The definition files of one kind in `dir`, sorted by path. A missing
+/// directory holds none and a symlinked one is refused.
+fn list_definitions(kind: Kind, dir: &Path, snapshot: &mut Snapshot) -> io::Result<Vec<Listed>> {
     if is_symlink(dir) {
         return Err(io::Error::other(SYMLINK_MESSAGE));
     }
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
-    let mut paths = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        if path.extension().is_some_and(|ext| ext == EXTENSION) {
-            paths.push(path);
+    let mut listed = list_files(kind, dir, snapshot)?;
+    if kind == Kind::Skill {
+        listed.extend(list_skill_folders(dir, snapshot)?);
+    }
+    listed.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(listed)
+}
+
+/// The `.md` files directly in `dir`.
+fn list_files(kind: Kind, dir: &Path, snapshot: &mut Snapshot) -> io::Result<Vec<Listed>> {
+    let mut listed = Vec::new();
+    for path in child_paths(dir)? {
+        if path.extension().is_none_or(|ext| ext != EXTENSION) {
+            continue;
+        }
+        match path.file_stem().and_then(|s| s.to_str()) {
+            Some(stem) => listed.push(Listed {
+                kind,
+                stem: stem.to_owned(),
+                path,
+            }),
+            None => snapshot.problems.push(LoadProblem::new(
+                &path,
+                "file name",
+                "the name is not valid UTF-8",
+            )),
         }
     }
-    paths.sort();
-    Ok(paths)
+    Ok(listed)
+}
+
+/// The `<name>/SKILL.md` folders in `dir`. A folder without that file is a
+/// problem; a symlinked folder is refused like any other symlink.
+fn list_skill_folders(dir: &Path, snapshot: &mut Snapshot) -> io::Result<Vec<Listed>> {
+    let mut listed = Vec::new();
+    for folder in child_paths(dir)? {
+        if is_hidden(&folder) {
+            continue;
+        }
+        if is_symlink(&folder) {
+            snapshot
+                .problems
+                .push(LoadProblem::new(&folder, "directory", SYMLINK_MESSAGE));
+            continue;
+        }
+        if !folder.is_dir() {
+            continue;
+        }
+        let Some(stem) = folder.file_name().and_then(|n| n.to_str()) else {
+            snapshot.problems.push(LoadProblem::new(
+                &folder,
+                "file name",
+                "the name is not valid UTF-8",
+            ));
+            continue;
+        };
+        let stem = stem.to_owned();
+        let definition = folder.join(SKILL_FILE);
+        if fs::symlink_metadata(&definition).is_err() {
+            snapshot.problems.push(LoadProblem::new(
+                &folder,
+                SKILL_FILE,
+                format!("a skill folder needs a {SKILL_FILE} file"),
+            ));
+            continue;
+        }
+        if child_paths(&folder)?
+            .iter()
+            .any(|child| child != &definition && !is_hidden(child))
+        {
+            snapshot
+                .notes
+                .push(Note::new(&folder, "files", OTHER_FILES_NOTE));
+        }
+        listed.push(Listed {
+            kind: Kind::Skill,
+            stem,
+            path: definition,
+        });
+    }
+    Ok(listed)
+}
+
+/// The entries of `dir`. A missing directory holds none.
+fn child_paths(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::read_dir(dir) {
+        Ok(entries) => entries.map(|entry| entry.map(|e| e.path())).collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn is_hidden(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with(HIDDEN_PREFIX))
+}
+
+/// The slash command a skill gives when a person may run it. The arguments go
+/// at the end unless the skill says where it wants them.
+fn command_of_skill(skill: &SkillDef) -> CommandDef {
+    let body = if skill.body.contains(ARGUMENTS_PLACEHOLDER) {
+        skill.body.clone()
+    } else {
+        format!("{}\n\n{ARGUMENTS_PLACEHOLDER}", skill.body)
+    };
+    CommandDef {
+        name: skill.name.clone(),
+        description: skill.description.clone(),
+        argument_hint: skill.argument_hint.clone(),
+        body,
+    }
 }
 
 fn is_symlink(path: &Path) -> bool {
@@ -712,9 +924,9 @@ mod tests {
 
     fn agent(prompt: &str) -> String {
         format!(
-            "+++\nname = \"scout\"\n\
-             description = \"Scouts. Use when asked. Do not use otherwise.\"\n\
-             tier = \"fast\"\neffort = \"low\"\ntools = [\"read\"]\n+++\n{prompt}\n"
+            "---\nname: \"scout\"\n\
+             description: \"Scouts. Use when asked. Do not use otherwise.\"\n\
+             tier: \"fast\"\neffort: \"low\"\ntools: [\"read\"]\n---\n{prompt}\n"
         )
     }
 

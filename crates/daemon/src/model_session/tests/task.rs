@@ -39,9 +39,9 @@ const MODEL_DOWN: &str =
 
 pub(super) fn agent_file(name: &str, tools: &str, body: &str) -> String {
     format!(
-        "+++\nname = \"{name}\"\n\
-         description = \"Does {name}. Use when asked. Do not use otherwise.\"\n\
-         tier = \"fast\"\neffort = \"low\"\ntools = [{tools}]\n+++\n{body}"
+        "---\nname: \"{name}\"\n\
+         description: \"Does {name}. Use when asked. Do not use otherwise.\"\n\
+         tier: \"fast\"\neffort: \"low\"\ntools: [{tools}]\n---\n{body}"
     )
 }
 

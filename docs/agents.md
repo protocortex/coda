@@ -1,45 +1,79 @@
 # Agents, skills and commands
 
-Definitions are markdown files. The frontmatter is TOML (not YAML), between a `+++` line at the very start and a closing `+++` line. Everything after the closing line is the body, which is the prompt. Coda reads the frontmatter with the TOML parser it already uses, so there is no YAML dependency. Unknown frontmatter keys are errors.
+Definitions are Markdown files with a YAML header between two `---` lines, the same format Claude Code uses. Everything after the closing line is the body, which is the prompt. A Claude Code skill, agent or command file loads in Coda without changes, except in the cases listed under [Move from Claude Code](#move-from-claude-code).
+
+Coda ignores a header key it does not use and still loads the file. `coda agents lint` prints a note for each one.
 
 ## Where files live
 
 | Kind | User | Project |
 | --- | --- | --- |
 | Agents | `<CODA_HOME>/agents/<name>.md` | `<repo>/.coda/agents/<name>.md` |
-| Skills | `<CODA_HOME>/skills/<name>.md` | `<repo>/.coda/skills/<name>.md` |
+| Skills | `<CODA_HOME>/skills/<name>/SKILL.md` | `<repo>/.coda/skills/<name>/SKILL.md` |
 | Commands | `<CODA_HOME>/commands/<name>.md` | `<repo>/.coda/commands/<name>.md` |
 
-A file is at most 64 KiB, must be a regular file (a symlink is refused, and so is a symlinked `.coda` folder or `agents`, `skills` or `commands` subfolder), and its `name` must equal its file name without `.md`. Names use lowercase letters, digits and hyphens. A leading byte order mark is ignored, and CRLF line endings are accepted.
+A file is at most 64 KiB, must be a regular file (a symlink is refused, and so is a symlinked `.coda` folder or `agents`, `skills` or `commands` subfolder), and its `name` must equal its file name without `.md`. A skill's `name` must equal its folder name. A skill can also be a single file, `skills/<name>.md`, but not both at once. Names use lowercase letters, digits and hyphens. A leading byte order mark is ignored, and CRLF line endings are accepted.
 
-## Bring your own definitions
+## Move from Claude Code
 
-Copy each definition into the matching user folder above. For example, put a skill named `triage` in `skills/triage.md`. Convert other formats to the TOML header and Markdown body shown below. Run `coda agents lint` to check the files and `coda agents list` to see which versions are active. Restart the TUI to refresh its slash commands.
+Copy your files into the matching folder. No conversion is needed. These commands use the default home; use your own path when you set `CODA_HOME`:
 
-A matching name replaces a bundled definition. To start with just your own definitions, [disable the bundled groups](config.md#personal-defaults-and-modes). Project definitions still require trust.
+```sh
+mkdir -p ~/.config/coda/skills ~/.config/coda/agents ~/.config/coda/commands
+cp -R ~/.claude/skills/. ~/.config/coda/skills/
+cp -R ~/.claude/agents/. ~/.config/coda/agents/
+cp -R ~/.claude/commands/. ~/.config/coda/commands/
+coda agents lint
+```
+
+Skills and agents that came with a plugin live in the plugin's own folder, not in the folders above. Copy them from there.
+
+`coda agents lint` lists what needs attention. A `note:` line means the file works but Coda leaves something out. Any other line is a problem to fix. `coda agents list` shows which versions are active. Restart the TUI to refresh its slash commands.
+
+| In a Claude Code file | What Coda does |
+| --- | --- |
+| `tools: Read, Grep` or a YAML list | Both forms work. `Read`, `Grep`, `Glob`, `Bash`, `Edit`, `MultiEdit` and `Write` become `read`, `grep`, `list`, `bash`, `edit`, `multi_edit` and `write`. |
+| No `tools` key | The agent gets every Coda tool. |
+| `WebSearch`, `WebFetch`, `mcp__...` and other tools Coda does not have | Left out, with a note. |
+| `Bash(git log:*)` | Coda cannot limit a tool to some uses, so the tool is not given. A note says so. |
+| `disallowedTools` | The whole tool is removed, even when the entry names only some uses. Removing `edit` also removes `multi_edit`. |
+| `permissionMode: plan` | Removes `bash`, `edit`, `multi_edit` and `write`. Other modes are ignored, with a note. |
+| `model` | `haiku` runs on the `fast` tier, `sonnet` and `inherit` on `standard`, `opus` and `fable` on `deep`. A full model id is matched by the same names. Any other model is a problem. |
+| `effort: xhigh` or `max` | Runs as `high`, with a note. |
+| `user-invocable: false` | The skill gets no slash command. |
+| `disable-model-invocation: true` | The model does not see the skill. You can still run it as a slash command. |
+| `` !`command` ``, `${CLAUDE_...}` | Sent as written and not run or replaced, with a note. |
+| Files beside `SKILL.md` | Not read, with a note. |
+| `hooks` | The file is not loaded. See [Hooks](#hooks). |
+
+A tool name that neither Coda nor Claude Code has is a problem, because a misspelled name could otherwise open or close the wrong tool.
+
+Older Coda files start with `+++` and hold TOML. Coda no longer reads them. Change the `+++` lines to `---`, `key = "value"` to `key: "value"`, and `argument_hint` to `argument-hint`.
+
+A matching name replaces a bundled definition. To start with only your own definitions, [disable the bundled groups](config.md#personal-defaults-and-modes). Project definitions still require trust.
 
 ## Agent
 
 ```
-+++
-name = "reviewer"
-description = "Reviews a diff for bugs. Use when a change needs review. Do not use when code must be written."
-tier = "standard"
-effort = "high"
-tools = ["read", "grep", "code_search"]
-+++
+---
+name: reviewer
+description: Reviews a diff for bugs. Use when a change needs review. Do not use when code must be written.
+tier: standard
+effort: high
+tools: [read, grep, code_search]
+---
 You review diffs. Report findings only.
 ```
 
 | Field | Notes |
 | --- | --- |
 | `name` | Required. |
-| `description` | Required. Routing reads it. It must say when to use the agent ("Use when ...") and when not to ("Do not use ..."). |
-| `tier` | Required. `fast`, `standard` or `deep`. A `[routing]` table in `config.toml` maps it to a model (see [config.md](config.md)). |
-| `effort` | Required. `low`, `medium` or `high`. |
-| `tools` | Required. The only tools the agent can call. Each must be a tool Coda ships: `bash`, `code_outline`, `code_read_range`, `code_search`, `code_symbol`, `edit`, `git_diff`, `git_status`, `grep`, `list`, `multi_edit`, `read`, `retrieve`, `write`. `git_status` and `git_diff` exist only in a session whose folder is inside a working tree. They show only the session's folder and what is below it, run `git` with fixed read-only arguments and the same cleared environment as `bash`, and run no program named in the repository's own configuration (file system monitor, external diff, text conversion filter, or a clean or smudge filter that `.gitattributes` selects). Emptying filters needs git 2.31 or later, and stopping the transport program that a partial clone runs for a missing object needs git 2.44 or later. The tools check `git --version` once and refuse to run on an older git, or one whose version cannot be read, so the protection is never silently off. A long diff is shortened and the full text stays available to `retrieve`. An agent without `edit`, `write`, `multi_edit` and `bash` cannot change files, because the list holds no such tool, not because its prompt says so. `bash` can still change files, so an agent that has it is not read-only, and each command it runs goes through the permission broker. |
-
-A `model` key is an error: an agent file never names a model id.
+| `description` | Required. Routing reads it. Say when to use the agent ("Use when ...") and when not to ("Do not use ..."). Lint prints a note when either is missing. Put quotes around text that holds a colon followed by a space. |
+| `tier` | `fast`, `standard` or `deep`. `standard` when unset. Name a `tier` or a `model`, not both. A `[routing]` table in `config.toml` maps it to a model (see [config.md](config.md)). |
+| `effort` | `low`, `medium` or `high`. `medium` when unset. |
+| `model` | A Claude Code model name, which picks a tier. See [Move from Claude Code](#move-from-claude-code). |
+| `disallowedTools` | Tools to remove from the list. |
+| `tools` | The only tools the agent can call. Without this key the agent gets all of them. The tools are `bash`, `code_outline`, `code_read_range`, `code_search`, `code_symbol`, `edit`, `git_diff`, `git_status`, `grep`, `list`, `multi_edit`, `read`, `retrieve`, `write`. `git_status` and `git_diff` exist only in a session whose folder is inside a working tree. They show only the session's folder and what is below it, run `git` with fixed read-only arguments and the same cleared environment as `bash`, and run no program named in the repository's own configuration (file system monitor, external diff, text conversion filter, or a clean or smudge filter that `.gitattributes` selects). Emptying filters needs git 2.31 or later, and stopping the transport program that a partial clone runs for a missing object needs git 2.44 or later. The tools check `git --version` once and refuse to run on an older git, or one whose version cannot be read, so the protection is never silently off. A long diff is shortened and the full text stays available to `retrieve`. An agent without `edit`, `write`, `multi_edit` and `bash` cannot change files, because the list holds no such tool, not because its prompt says so. `bash` can still change files, so an agent that has it is not read-only, and each command it runs goes through the permission broker. |
 
 ## Bundled workflows
 
@@ -54,11 +88,22 @@ Coda includes four workflows inspired by [Amplified Engineer skills](https://git
 
 Use `/help` or `coda agents list` to see the active definitions. From the shell, run `coda run --command debug --args "parser fails on empty input"`. The scope is optional. The command sends the instructions and arguments as a prompt to your configured backend. These prompts grant no permissions. For enforced read-only operation, use plan mode.
 
-Each workflow ships as both a command and a skill. Model-API sessions can request the skill body on demand. User and trusted project files override each kind separately. For example, `commands/debug.md` replaces the explicit command and `skills/debug.md` replaces the model's skill. Neither changes the other.
+Each workflow ships as both a command and a skill. Model-API sessions can request the skill body on demand. User and trusted project files override each kind separately. For example, `commands/debug.md` replaces the `/debug` command and leaves the model's skill alone. `skills/debug/SKILL.md` replaces both, unless you also have a `commands/debug.md`, which keeps the command.
 
 ## Skill
 
-Frontmatter: `name`, `description`. The body is the instructions.
+Header: `name`, `description`, and the optional `argument-hint`, `user-invocable` and `disable-model-invocation`. The body is the instructions.
+
+```
+---
+name: triage
+description: Sorts new issues. Use when issues need labels. Do not use when code must change.
+argument-hint: "[label]"
+---
+Read each issue and suggest one label.
+```
+
+A skill is also a slash command, `/triage`, unless its header has `user-invocable: false`. What you type after the name replaces `$ARGUMENTS`, or goes after the instructions when the body has no `$ARGUMENTS`. A command file with the same name wins over the skill, except that your skill replaces a bundled command.
 
 A model-API session (Anthropic, OpenAI-compatible) that has any skill gets one extra tool, `skill`. The tool's description is an index with one line per skill, `- name: description`, and its only argument is the name of a skill from that index. The model sees the names and descriptions in every request and pays for nothing else. A body enters the conversation only when the model calls `skill` for it, as that call's result. The index omits all bodies. Explicit commands send their expanded prompt directly.
 
@@ -72,14 +117,14 @@ Trust decides what is offered. A user skill and a skill of a trusted project are
 
 ## Command
 
-Frontmatter: `name`, `description`, and an optional `argument_hint` such as `<issue>`. The body is the prompt template.
+Header: `name`, `description`, and an optional `argument-hint` such as `<issue>`. The body is the prompt template.
 
 ```
-+++
-name = "check"
-description = "Reviews a change."
-argument_hint = "<change>"
-+++
+---
+name: check
+description: Reviews a change.
+argument-hint: "<change>"
+---
 Review $ARGUMENTS and report problems only.
 ```
 
@@ -148,7 +193,7 @@ The decision is stored per repository root in the Coda database, with a digest o
 
 ## Lint
 
-`coda agents lint` checks the user files and the project files of the current repository, trusted or not. It reports one line per problem as `<file>: <field>: <message>` on standard error and exits 22 when there is any. It rejects an unknown tier, effort or tool, a description without when-to-use and when-not-to-use, a model id, a hook key, an unknown or missing key, and a name that does not match the file.
+`coda agents lint` checks the user files and the project files of the current repository, trusted or not. It reports one line per problem as `<file>: <field>: <message>` on standard error and exits 22 when there is any. It rejects an unknown tier, effort, model or tool, a hook key, a missing `name` or `description`, and a name that does not match the file. Lines that start with `note:` name what Coda leaves out, such as a header key it does not use. Notes do not change the exit code.
 
 ## Dispatch: the `task` tool
 

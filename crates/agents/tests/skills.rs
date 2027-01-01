@@ -15,7 +15,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 fn skill(name: &str, description: &str, body: &str) -> String {
-    format!("+++\nname = \"{name}\"\ndescription = {description:?}\n+++\n{body}\n")
+    format!("---\nname: \"{name}\"\ndescription: {description:?}\n---\n{body}\n")
 }
 
 fn write(root: &Path, rel: &str, text: &str) {

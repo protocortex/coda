@@ -9,20 +9,18 @@ use sha2::{Digest, Sha256};
 
 use crate::catalog::{DefinitionFile, LoadProblem};
 
-/// SHA-256, in lowercase hex, over the sorted kind folder, file name and
-/// content hash of the files read. A file that could not be read adds a marker
+/// SHA-256, in lowercase hex, over the sorted kind folder, defined name and
+/// content hash of the files read. A skill folder is named by its folder, not
+/// by its `SKILL.md` file, so two folders cannot swap contents unnoticed. A file that could not be read adds a marker
 /// instead, so its presence still changes the digest.
 pub(crate) fn digest_of(files: &[DefinitionFile], problems: &[LoadProblem]) -> String {
     let mut lines: Vec<String> = files
         .iter()
         .map(|file| {
-            let name = file
-                .path
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             format!(
-                "{}/{name}\0{}",
+                "{}/{}\0{}",
                 file.kind.folder(),
+                file.stem,
                 hex(&Sha256::digest(file.text.as_bytes()))
             )
         })

@@ -11,9 +11,9 @@ use std::process::{Command, ExitCode};
 use coda_agents::Catalog;
 use common::{cli, context, short_dir};
 
-const GOOD_AGENT: &str = "+++\nname = \"scout\"\n\
-    description = \"Finds code. Use when exploring. Do not use when editing.\"\n\
-    tier = \"fast\"\neffort = \"low\"\ntools = [\"read\", \"grep\"]\n+++\nExplore.\n";
+const GOOD_AGENT: &str = "---\nname: \"scout\"\n\
+    description: \"Finds code. Use when exploring. Do not use when editing.\"\n\
+    tier: \"fast\"\neffort: \"low\"\ntools: [\"read\", \"grep\"]\n---\nExplore.\n";
 
 fn write(base: &Path, rel: &str, text: &str) {
     let path = base.join(rel);
@@ -208,15 +208,10 @@ async fn lint_names_the_file_and_field_of_every_error_and_fails() {
 }
 
 #[tokio::test]
-async fn lint_rejects_a_model_id_and_a_description_without_guidance() {
+async fn lint_rejects_a_model_that_fits_no_tier() {
     // Arrange
     let dir = repo();
-    let bad = GOOD_AGENT
-        .replace(
-            "Finds code. Use when exploring. Do not use when editing.",
-            "Finds code.",
-        )
-        .replace("tier =", "model = \"claude-opus-4\"\ntier =");
+    let bad = GOOD_AGENT.replace("tier: \"fast\"", "model: \"gpt-5\"");
     write(dir.path(), "agents/scout.md", &bad);
     let ctx = context(dir.path());
 
@@ -226,11 +221,45 @@ async fn lint_rejects_a_model_id_and_a_description_without_guidance() {
     // Assert
     assert_ne!(outcome.code, ExitCode::SUCCESS);
     assert!(outcome.err.contains("scout.md: model:"), "{}", outcome.err);
-    assert!(
-        outcome.err.contains("scout.md: description:"),
-        "{}",
-        outcome.err
+}
+
+#[tokio::test]
+async fn lint_notes_a_description_without_guidance_and_passes() {
+    // Arrange
+    let dir = repo();
+    let vague = GOOD_AGENT.replace(
+        "Finds code. Use when exploring. Do not use when editing.",
+        "Finds code.",
     );
+    write(dir.path(), "agents/scout.md", &vague);
+    let ctx = context(dir.path());
+
+    // Act
+    let outcome = cli(&ctx, &["coda", "agents", "lint"], "").await;
+
+    // Assert
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.err);
+    let noted = outcome
+        .err
+        .lines()
+        .any(|line| line.starts_with("note: ") && line.contains("scout.md: description:"));
+    assert!(noted, "{}", outcome.err);
+}
+
+#[tokio::test]
+async fn lint_notes_an_unused_key_in_a_project_file_that_is_not_trusted() {
+    // Arrange
+    let dir = repo();
+    let extra = GOOD_AGENT.replace("tier:", "color: \"blue\"\ntier:");
+    write(dir.path(), ".coda/agents/scout.md", &extra);
+    let ctx = context(dir.path());
+
+    // Act
+    let outcome = cli(&ctx, &["coda", "agents", "lint"], "").await;
+
+    // Assert
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.err);
+    assert!(outcome.err.contains("scout.md: color:"), "{}", outcome.err);
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@
 use coda_agents::{ARGUMENTS_PLACEHOLDER, CommandDef, ExpandError, parse_command};
 
 fn command(body: &str) -> CommandDef {
-    let text = format!("+++\nname = \"review\"\ndescription = \"Reviews.\"\n+++\n{body}");
+    let text = format!("---\nname: \"review\"\ndescription: \"Reviews.\"\n---\n{body}");
     parse_command(&text, "review").unwrap()
 }
 

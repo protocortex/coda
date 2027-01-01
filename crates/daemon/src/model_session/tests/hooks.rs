@@ -124,9 +124,9 @@ async fn a_blocking_pre_tool_hook_stops_the_tool_and_the_model_sees_why() {
 }
 
 /// A user agent that can read and search; the faux script plays its turns.
-const SCOUT: &str = "+++\nname = \"scout\"\n\
-    description = \"Looks around. Use when asked. Do not use otherwise.\"\n\
-    tier = \"fast\"\neffort = \"low\"\ntools = [\"read\", \"grep\"]\n+++\nYou are a scout.\n";
+const SCOUT: &str = "---\nname: \"scout\"\n\
+    description: \"Looks around. Use when asked. Do not use otherwise.\"\n\
+    tier: \"fast\"\neffort: \"low\"\ntools: [\"read\", \"grep\"]\n---\nYou are a scout.\n";
 
 /// The turns of a session that sends `scout` out to read a file: the session's
 /// `task` call, the scout's `read` call, its report, the session's last words.
