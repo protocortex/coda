@@ -108,15 +108,6 @@ enum Outcome {
     Stopped,
 }
 
-/// The line a settled turn folds into, and the calls behind it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fold {
-    /// The one-line summary.
-    pub line: String,
-    /// One line per call, shown when the user expands the fold.
-    pub details: Vec<String>,
-}
-
 /// The work of the turn in progress.
 #[derive(Debug, Default)]
 pub struct WorkLog {
@@ -148,8 +139,8 @@ impl WorkLog {
         self.began
     }
 
-    /// Reads one event. Returns the fold when the event settles the turn.
-    pub fn apply(&mut self, event: &Event, now: Instant) -> Option<Fold> {
+    /// Reads one event. Returns the line that sums the turn up when the event settles the turn.
+    pub fn apply(&mut self, event: &Event, now: Instant) -> Option<String> {
         match event {
             Event::ToolCall {
                 turn_id,
@@ -209,7 +200,7 @@ impl WorkLog {
         }
     }
 
-    fn settle(&mut self, outcome: Outcome, now: Instant) -> Option<Fold> {
+    fn settle(&mut self, outcome: Outcome, now: Instant) -> Option<String> {
         let elapsed = self.began.map(|began| now.saturating_duration_since(began));
         let fold = fold(&self.calls, outcome, elapsed.unwrap_or_default());
         self.reset();
@@ -247,7 +238,7 @@ impl WorkLog {
     }
 }
 
-fn fold(calls: &[Call], outcome: Outcome, elapsed: Duration) -> Option<Fold> {
+fn fold(calls: &[Call], outcome: Outcome, elapsed: Duration) -> Option<String> {
     let time = format_duration(elapsed);
     let prefix = match (outcome, time.is_empty()) {
         (Outcome::Done, true) => "Worked".to_owned(),
@@ -274,21 +265,7 @@ fn fold(calls: &[Call], outcome: Outcome, elapsed: Duration) -> Option<Fold> {
         (false, 0) => format!("{prefix}: {body}"),
         (false, cut) => format!("{prefix}: {body}, {cut} cut short"),
     };
-    let details = calls
-        .iter()
-        .map(|call| {
-            let mark = match call.state {
-                State::Open => " (cut short)",
-                State::Failed => " (failed)",
-                State::Succeeded => "",
-            };
-            match &call.summary {
-                Some(summary) => format!("{}: {summary}{mark}", call.name),
-                None => format!("{}{mark}", call.name),
-            }
-        })
-        .collect();
-    Some(Fold { line, details })
+    Some(line)
 }
 
 /// "ran 4 commands (1 failed)" for the finished calls of one category.
@@ -384,7 +361,7 @@ mod tests {
     }
 
     /// Runs `calls` as (id, name, summary, ends failed) and settles with `last`.
-    fn run(calls: &[(&str, &str, Option<&str>, bool)], last: &Event, took: u64) -> Option<Fold> {
+    fn run(calls: &[(&str, &str, Option<&str>, bool)], last: &Event, took: u64) -> Option<String> {
         let t0 = Instant::now();
         let mut log = WorkLog::new();
         log.begin(t0);
@@ -470,12 +447,7 @@ mod tests {
         let fold = run(&calls, &result(false), 192).unwrap();
 
         // Assert
-        assert_eq!(
-            fold.line,
-            "Worked for 3m 12s: ran 4 commands and edited 2 files"
-        );
-        assert_eq!(fold.details.len(), 7);
-        assert_eq!(fold.details[0], "Bash: cargo test");
+        assert_eq!(fold, "Worked for 3m 12s: ran 4 commands and edited 2 files");
     }
 
     #[test]
@@ -488,14 +460,14 @@ mod tests {
 
         let fold = run(&calls, &result(false), 5).unwrap();
 
-        assert_eq!(fold.line, "Worked for 5s: edited 1 file and read 2 items");
+        assert_eq!(fold, "Worked for 5s: edited 1 file and read 2 items");
     }
 
     #[test]
     fn reads_alone_are_named_when_nothing_else_ran() {
         let fold = run(&[("1", "Grep", Some("TODO"), false)], &result(false), 2).unwrap();
 
-        assert_eq!(fold.line, "Worked for 2s: read 1 item");
+        assert_eq!(fold, "Worked for 2s: read 1 item");
     }
 
     #[test]
@@ -507,7 +479,7 @@ mod tests {
 
         let fold = run(&calls, &result(false), 4).unwrap();
 
-        assert_eq!(fold.line, "Worked for 4s: edited 1 file");
+        assert_eq!(fold, "Worked for 4s: edited 1 file");
     }
 
     #[test]
@@ -521,10 +493,9 @@ mod tests {
         let fold = run(&calls, &result(false), 9).unwrap();
 
         assert_eq!(
-            fold.line,
+            fold,
             "Worked for 9s: ran 2 commands (1 failed) and edited 1 file"
         );
-        assert_eq!(fold.details[0], "Bash: cargo test (failed)");
     }
 
     #[test]
@@ -533,7 +504,7 @@ mod tests {
 
         for calls in [&[][..], &other] {
             let fold = run(calls, &result(false), 30).unwrap();
-            assert_eq!(fold.line, "Worked for 30s");
+            assert_eq!(fold, "Worked for 30s");
             assert_eq!(run(calls, &result(false), 0), None);
         }
     }
@@ -542,7 +513,7 @@ mod tests {
     fn a_turn_under_a_second_names_no_time() {
         let fold = run(&[("1", "Bash", None, false)], &result(false), 0).unwrap();
 
-        assert_eq!(fold.line, "Worked: ran 1 command");
+        assert_eq!(fold, "Worked: ran 1 command");
     }
 
     #[test]
@@ -552,8 +523,8 @@ mod tests {
         let failed = run(&calls, &result(true), 7).unwrap();
         let stopped = run(&calls, &interrupted(), 7).unwrap();
 
-        assert_eq!(failed.line, "Failed after 7s: ran 1 command");
-        assert_eq!(stopped.line, "Stopped after 7s: ran 1 command");
+        assert_eq!(failed, "Failed after 7s: ran 1 command");
+        assert_eq!(stopped, "Stopped after 7s: ran 1 command");
     }
 
     #[test]
@@ -577,9 +548,8 @@ mod tests {
             .unwrap();
 
         // Assert
-        assert_eq!(fold.line, "Stopped after 3s: ran 1 command, 1 cut short");
-        assert!(!fold.line.contains("finished"));
-        assert_eq!(fold.details[1], "Bash: sleep 9 (cut short)");
+        assert_eq!(fold, "Stopped after 3s: ran 1 command, 1 cut short");
+        assert!(!fold.contains("finished"));
     }
 
     #[test]
@@ -689,7 +659,7 @@ mod tests {
 
         let fold = log.apply(&result(false), t0).unwrap();
 
-        assert_eq!(fold.line, "Worked: ran 1 command");
+        assert_eq!(fold, "Worked: ran 1 command");
     }
 
     #[test]

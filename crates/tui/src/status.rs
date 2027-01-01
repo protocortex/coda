@@ -1,24 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The status line: backend, model and tokens used.
+//! The state of the session in the title row: its model, context and plan limits.
 
-use aekit::tui::widgets::{Fill, Progress};
+use aekit::fmt::compact;
 use coda_protocol::events::Event;
 use coda_protocol::types::{BackendKind, ContextFill, Mode, TokenUsage};
+use std::fmt::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ratatui::Frame;
-use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::limits::Limits;
+use crate::limits::{Forecast, Limits};
 use crate::theme::{self, PALETTE};
 
 const NO_BACKEND: &str = "no backend";
-const SEPARATOR: &str = " · ";
-/// The cells of the bar that shows how full the context is.
-const METER_CELLS: usize = 8;
-const FULL_BAR: f64 = 100.0;
+const SEPARATOR: &str = "   ";
+/// The folder gives way after the limits, and before the model and its context.
+const PLACE_RANK: usize = 3;
 /// For a backend added to the protocol after this client was built.
 const UNKNOWN_BACKEND: &str = "unknown backend";
 /// For a mode added to the protocol after this client was built.
@@ -26,8 +24,9 @@ const UNKNOWN_MODE: &str = "unknown";
 const PLAN_MODE: &str = "plan mode";
 const PLAN_READY: &str = "plan ready";
 const PERCENT: u128 = 100;
-const THOUSAND: u32 = 1_000;
-const MILLION: u32 = 1_000_000;
+
+/// The styled text between two separators.
+pub type Part = Vec<Span<'static>>;
 
 #[derive(Debug, Default)]
 pub struct Status {
@@ -134,55 +133,110 @@ impl Status {
         self.limits.report(unix_now())
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect) {
-        self.render_at(frame, area, unix_now());
+    /// The state of the session, as much of it as `room` cells hold: `place`,
+    /// the model, its context and the plan limits.
+    #[must_use]
+    pub fn line(&self, place: Option<Part>, room: usize) -> Line<'static> {
+        self.line_at(place, room, unix_now())
     }
 
-    fn render_at(&self, frame: &mut Frame, area: Rect, now: u64) {
-        let quiet = |text: String| vec![Span::styled(text, theme::quiet())];
-        let mut parts = vec![quiet(
-            self.backend.map_or(NO_BACKEND, backend_name).to_owned(),
-        )];
-        if let Some(model) = &self.model {
-            parts.push(vec![Span::styled(model.clone(), theme::ink(PALETTE.hi))]);
-        }
-        if let Some(meter) = self.context.and_then(meter) {
-            parts.push(meter);
-        }
-        if self.mode == Mode::Plan {
-            parts.push(quiet(
-                if self.plan_ready {
-                    PLAN_READY
-                } else {
-                    PLAN_MODE
-                }
-                .to_owned(),
-            ));
-        }
-        // Last, so a narrow terminal cuts these and not the parts above.
-        let TokenUsage {
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_write_tokens,
-        } = self.usage;
-        if input_tokens > 0 || output_tokens > 0 {
-            parts.push(quiet(format!("in {input_tokens} out {output_tokens}")));
-        }
-        if cache_read_tokens > 0 || cache_write_tokens > 0 {
-            parts.push(quiet(format!(
-                "cache r {cache_read_tokens} w {cache_write_tokens}"
-            )));
-        }
-        if let Some(limit) = self.limits.status_part(now) {
-            parts.push(quiet(limit));
-        }
-        let spans = parts.into_iter().enumerate().flat_map(|(at, part)| {
-            let separator = (at > 0).then(|| Span::styled(SEPARATOR, theme::quiet()));
-            separator.into_iter().chain(part)
+    fn line_at(&self, place: Option<Part>, room: usize, now: u64) -> Line<'static> {
+        let quiet = |text: &str| vec![Span::styled(text.to_owned(), theme::quiet())];
+        let model = match &self.model {
+            Some(model) => quiet(model),
+            None => quiet(self.backend.map_or(NO_BACKEND, backend_name)),
+        };
+        let mode = (self.mode == Mode::Plan).then(|| {
+            quiet(if self.plan_ready {
+                PLAN_READY
+            } else {
+                PLAN_MODE
+            })
         });
-        frame.render_widget(Line::from_iter(spans), area);
+        let limits = self.limits.forecasts(now);
+        // Each part with its rank: the highest goes first when room is short.
+        let mut parts: Vec<(usize, Part)> = [
+            (PLACE_RANK, place),
+            (0, Some(model)),
+            (1, mode),
+            (2, self.context.and_then(meter)),
+        ]
+        .into_iter()
+        .filter_map(|(rank, part)| Some((rank, part?)))
+        .chain(
+            limits
+                .iter()
+                .enumerate()
+                .map(|(at, forecast)| (PLACE_RANK + 1 + at, limit(forecast))),
+        )
+        .collect();
+        loop {
+            let line = joined(parts.iter().map(|(_, part)| part.clone()));
+            let last = parts.iter().enumerate().max_by_key(|(_, (rank, _))| *rank);
+            match last {
+                Some((at, _)) if line.width() > room => parts.remove(at),
+                _ => return line,
+            };
+        }
     }
+
+    /// The tokens used, and the share of the input that came from the cache.
+    #[must_use]
+    pub fn token_line(&self) -> Option<String> {
+        let usage = self.usage;
+        if usage == TokenUsage::default() {
+            return None;
+        }
+        let cached = usage.cache_read_tokens;
+        // Codex counts cached tokens in its input, and the others count them apart.
+        let input = match self.backend {
+            Some(BackendKind::CodexAppServer | BackendKind::CodexExec) => usage.input_tokens,
+            _ => usage
+                .input_tokens
+                .saturating_add(cached)
+                .saturating_add(usage.cache_write_tokens),
+        };
+        let mut text = format!(
+            "{} tokens in, {} out",
+            compact(input),
+            compact(usage.output_tokens)
+        );
+        if cached > 0 && input > 0 {
+            let share = (u128::from(cached) * PERCENT / u128::from(input)).min(PERCENT);
+            let _ = write!(text, ", {share}% of the input from the cache");
+        }
+        Some(text)
+    }
+}
+
+fn joined(parts: impl IntoIterator<Item = Part>) -> Line<'static> {
+    let spans = parts.into_iter().enumerate().flat_map(|(at, part)| {
+        let separator = (at > 0).then(|| Span::styled(SEPARATOR, theme::quiet()));
+        separator.into_iter().chain(part)
+    });
+    Line::from_iter(spans)
+}
+
+/// A plan limit, such as `5h 38% → 63%`, or when it will run out.
+fn limit(forecast: &Forecast) -> Part {
+    let share = |percent: u32| {
+        let ink = PALETTE.usage_text_ink(f64::from(percent));
+        Span::styled(format!("{percent}%"), theme::ink(ink))
+    };
+    let mut part = vec![
+        Span::styled(format!("{} ", forecast.label), theme::quiet()),
+        share(forecast.used_percent),
+    ];
+    if let Some(time) = &forecast.full_in {
+        part.push(Span::styled(
+            format!(" full in {time}"),
+            theme::ink(PALETTE.error),
+        ));
+    } else if let Some(percent) = forecast.percent_at_reset {
+        part.push(Span::styled(" → ", theme::quiet()));
+        part.push(share(percent));
+    }
+    part
 }
 
 fn unix_now() -> u64 {
@@ -191,36 +245,18 @@ fn unix_now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-/// A bar, then `41% of 200k`; `None` when the window is zero, which has no share.
-fn meter(fill: ContextFill) -> Option<Vec<Span<'static>>> {
+/// `Ctx 41%`; `None` when the window is zero, which has no share.
+fn meter(fill: ContextFill) -> Option<Part> {
     if fill.window_tokens == 0 {
         return None;
     }
     let window = u128::from(fill.window_tokens);
     let share = (u128::from(fill.used_tokens) * PERCENT / window).min(PERCENT);
-    let percent = u32::try_from(share).map_or(0.0, f64::from);
-    let mut spans = Progress::new(percent / FULL_BAR)
-        .width(METER_CELLS)
-        .shaded(true)
-        .min_visible(true)
-        .fill(Fill::Solid(PALETTE.usage_ink(percent)))
-        .line(&PALETTE)
-        .spans;
-    spans.push(Span::styled(
-        format!(" {share}% of {}", window_text(fill.window_tokens)),
-        theme::quiet(),
-    ));
-    Some(spans)
-}
-
-fn window_text(tokens: u32) -> String {
-    if tokens >= MILLION {
-        format!("{}M", tokens / MILLION)
-    } else if tokens >= THOUSAND {
-        format!("{}k", tokens / THOUSAND)
-    } else {
-        tokens.to_string()
-    }
+    let ink = PALETTE.usage_text_ink(u32::try_from(share).map_or(0.0, f64::from));
+    Some(vec![
+        Span::styled("Ctx ", theme::quiet()),
+        Span::styled(format!("{share}%"), theme::ink(ink)),
+    ])
 }
 
 /// The mode as the user reads it.
@@ -250,7 +286,6 @@ mod tests {
     use coda_protocol::types::{SessionId, TurnId};
 
     use super::*;
-    use crate::test_support::screen;
 
     fn usage_event(input: u64, output: u64) -> Event {
         usage_with_context(input, output, None)
@@ -276,8 +311,17 @@ mod tests {
         }
     }
 
+    /// The text of the line in `width` cells.
+    fn draw_at(status: &Status, width: u16, now: u64) -> String {
+        let line = status.line_at(None, usize::from(width), now);
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
     fn draw(status: &Status, width: u16) -> String {
-        screen(width, 1, |frame| status.render(frame, frame.area()))
+        draw_at(status, width, unix_now())
     }
 
     fn limit_event(bps: u32, resets_at: u64) -> Event {
@@ -301,75 +345,103 @@ mod tests {
     }
 
     #[test]
-    fn cache_tokens_show_only_once_there_are_some() {
+    fn a_short_line_drops_the_limits_then_the_folder_and_keeps_the_model() {
         // Arrange
         let mut status = Status::new();
-        let report = Event::Usage {
-            session_id: SessionId::new("s-1"),
-            turn_id: TurnId::new("t-1"),
-            usage: TokenUsage {
-                input_tokens: 5,
-                output_tokens: 6,
-                cache_read_tokens: 700,
-                cache_write_tokens: 80,
-            },
-            context: None,
+        status.set_session(BackendKind::ClaudeCode, Some("sonnet".to_owned()));
+        status.apply(&limit_event(3900, 10_000));
+        let text = |room| {
+            let place = vec![Span::raw("orchard")];
+            let line = status.line_at(Some(place), room, 10_000 - 7_200);
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
         };
 
         // Act
-        let before = draw(&status, 60);
-        status.apply(&report);
-        status.apply(&report);
-        let after = draw(&status, 60);
+        let shown = [60, 20, 10, 3].map(text);
 
         // Assert
-        assert_eq!(before.trim_end(), "no backend");
         assert_eq!(
-            after.trim_end(),
-            "no backend · in 10 out 12 · cache r 1400 w 160"
+            shown,
+            [
+                "orchard   sonnet   5h 39% → 65%",
+                "orchard   sonnet",
+                "sonnet",
+                ""
+            ]
         );
     }
 
     #[test]
-    fn a_narrow_line_cuts_the_limit_before_the_plan() {
+    fn tokens_read_as_a_sentence_once_there_are_some() {
         // Arrange
         let mut status = Status::new();
-        status.set_session(
-            BackendKind::ClaudeCode,
-            Some("claude-sonnet-4-5".to_owned()),
-        );
-        status.set_mode(Mode::Plan);
-        status.set_plan_ready(true);
-        status.apply(&limit_event(3800, unix_now() + 7_200));
-        let shown = screen(74, 1, |frame| {
-            status.render(frame, frame.area());
-        });
+        let before = status.token_line();
+
+        // Act
+        status.apply(&usage_event(48_200, 1_264));
 
         // Assert
-        assert!(shown.contains("plan ready · 5h"), "{shown}");
+        assert_eq!(before, None);
+        assert_eq!(
+            status.token_line().as_deref(),
+            Some("48.2K tokens in, 1.3K out")
+        );
     }
 
     #[test]
-    fn a_reported_limit_joins_the_status_line_until_it_resets() {
+    fn a_reported_limit_shows_its_use_and_forecast_until_it_resets() {
         // Arrange
         let mut status = Status::new();
-        status.apply(&limit_event(3800, 10_000));
-        let line = |now| {
-            screen(80, 1, |frame| {
-                status.render_at(frame, frame.area(), now);
-            })
+        status.apply(&limit_event(3900, 10_000));
+
+        // Act
+        let before = draw_at(&status, 80, 10_000 - 7_200);
+        let after = draw_at(&status, 80, 10_000);
+
+        // Assert
+        assert_eq!(before, "no backend   5h 39% → 65%");
+        assert_eq!(after, "no backend");
+    }
+
+    #[test]
+    fn a_limit_that_runs_out_before_its_reset_says_when() {
+        // Arrange
+        let mut status = Status::new();
+        status.apply(&limit_event(7500, 10_000));
+
+        // Act
+        let shown = draw_at(&status, 80, 10_000 - 7_200);
+
+        // Assert
+        assert!(shown.ends_with("  5h 75% full in 1h 00m"), "{shown}");
+    }
+
+    #[test]
+    fn codex_counts_cached_tokens_in_its_input() {
+        // Arrange
+        let mut usage = usage_event(200, 1);
+        if let Event::Usage { usage, .. } = &mut usage {
+            usage.cache_read_tokens = 150;
+        }
+        let shown = |backend| {
+            let mut status = Status::new();
+            status.set_session(backend, None);
+            status.apply(&usage);
+            status.token_line().unwrap()
         };
 
         // Act
-        let before = line(10_000 - 7_200);
-        let after = line(10_000);
+        let (codex, claude) = (
+            shown(BackendKind::CodexExec),
+            shown(BackendKind::ClaudeCode),
+        );
 
         // Assert
-        assert_eq!(
-            before.trim_end(),
-            "no backend · 5h 62% left, resets in 2h 00m, under"
-        );
-        assert_eq!(after.trim_end(), "no backend");
+        assert!(codex.contains("200 tokens in, 1 out, 75%"), "{codex}");
+        assert!(claude.contains("350 tokens in, 1 out, 42%"), "{claude}");
     }
 
     #[test]
@@ -397,8 +469,8 @@ mod tests {
         let normal = draw(&status, 60);
 
         // Assert
-        assert_eq!(planning.trim_end(), "claude_code · sonnet · plan mode");
-        assert_eq!(normal.trim_end(), "claude_code · sonnet");
+        assert_eq!(planning.trim_end(), "sonnet   plan mode");
+        assert_eq!(normal.trim_end(), "sonnet");
     }
 
     #[test]
@@ -415,8 +487,8 @@ mod tests {
         let left = draw(&status, 60);
 
         // Assert
-        assert_eq!(ready.trim_end(), "claude_code · sonnet · plan ready");
-        assert_eq!(left.trim_end(), "claude_code · sonnet");
+        assert_eq!(ready.trim_end(), "sonnet   plan ready");
+        assert_eq!(left.trim_end(), "sonnet");
     }
 
     #[test]
@@ -442,10 +514,7 @@ mod tests {
         status.apply(&usage_event(120, 30));
 
         // Assert
-        assert_eq!(
-            draw(&status, 50).trim_end(),
-            "claude_code · sonnet · in 120 out 30"
-        );
+        assert_eq!(draw(&status, 50).trim_end(), "sonnet");
     }
 
     #[test]
@@ -458,32 +527,7 @@ mod tests {
         status.apply(&usage_with_context(3, 4, Some(fill(82_000, 200_000))));
 
         // Assert
-        assert_eq!(
-            draw(&status, 60).trim_end(),
-            "claude_code · sonnet · ███░░░░░ 41% of 200k · in 3 out 4"
-        );
-    }
-
-    #[test]
-    fn a_window_reads_in_thousands_and_millions() {
-        for (window, text) in [
-            (200_000, "200k"),
-            (258_400, "258k"),
-            (1_000_000, "1M"),
-            (1_048_576, "1M"),
-            (8_192, "8k"),
-            (512, "512"),
-        ] {
-            // Arrange
-            let mut status = Status::new();
-
-            // Act
-            status.apply(&usage_with_context(0, 0, Some(fill(0, window))));
-
-            // Assert
-            let expected = format!(" 0% of {text}");
-            assert!(draw(&status, 80).contains(&expected), "{window}");
-        }
+        assert_eq!(draw(&status, 60).trim_end(), "sonnet   Ctx 41%");
     }
 
     #[test]
@@ -495,7 +539,7 @@ mod tests {
         status.apply(&usage_with_context(0, 0, Some(fill(250_000, 200_000))));
 
         // Assert
-        assert!(draw(&status, 80).contains("100% of 200k"));
+        assert!(draw(&status, 80).contains("Ctx 100%"));
     }
 
     #[test]
@@ -510,8 +554,8 @@ mod tests {
         status.apply(&usage_event(1, 1));
 
         // Assert
-        assert!(later.contains("50% of 200k"), "{later}");
-        assert!(draw(&status, 80).contains("50% of 200k"));
+        assert!(later.contains("Ctx 50%"), "{later}");
+        assert!(draw(&status, 80).contains("Ctx 50%"));
     }
 
     #[test]
@@ -523,7 +567,7 @@ mod tests {
         status.apply(&usage_with_context(0, 0, Some(fill(199_900, 200_000))));
 
         // Assert
-        assert!(draw(&status, 80).contains("99% of 200k"));
+        assert!(draw(&status, 80).contains("Ctx 99%"));
     }
 
     #[test]
@@ -536,7 +580,7 @@ mod tests {
         status.set_session(BackendKind::Faux, None);
 
         // Assert
-        assert!(!draw(&status, 80).contains("ctx"));
+        assert!(!draw(&status, 80).contains("Ctx"));
     }
 
     #[test]
@@ -548,7 +592,7 @@ mod tests {
         status.apply(&usage_with_context(0, 0, Some(fill(5, 0))));
 
         // Assert
-        assert!(!draw(&status, 80).contains("ctx"));
+        assert!(!draw(&status, 80).contains("Ctx"));
     }
 
     #[test]
@@ -616,6 +660,6 @@ mod tests {
 
         // Assert
         let shown = draw(&status, 90);
-        assert!(shown.contains("██░░░░░░ 25% of 200k"), "{shown}");
+        assert!(shown.contains("Ctx 25%"), "{shown}");
     }
 }

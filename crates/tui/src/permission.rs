@@ -11,15 +11,21 @@ use coda_protocol::types::{PermissionDecision, RequestId, SessionId};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde_json::Value;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::theme::{self, PALETTE};
 
 const TITLE: &str = "Permission request";
-const HELP_ONCE: &str = "[y] allow once";
-const HELP_ALWAYS: &str = "[a] always allow this exact command in this directory";
-const HELP_DENY: &str = "[n] deny";
-const HELP_DISMISS: &str = "[n] dismiss";
+/// Between a key and what it does.
+const KEY_GAP: &str = "  ";
+const HELP_ONCE: &str = "y  allow once";
+const HELP_ALWAYS: &str = "a  always allow this exact command in this directory";
+const HELP_DENY: &str = "n  deny";
+const HELP_DISMISS: &str = "n  dismiss";
 const BACKEND_GONE: &str = "The backend process is gone, cannot answer";
 const KEYS_WHY: [(&str, &str); 1] = [("?", "why am I asked")];
 const KEYS_WHY_HIDE: [(&str, &str); 1] = [("?", "hide the explanation")];
@@ -35,14 +41,14 @@ const CONFIRM_ALWAYS: [&str; 2] = [
     "Any other key cancels",
 ];
 /// A sub-agent's answer is kept for its run, not stored, so the help says so.
-const HELP_ALWAYS_RUN: &str = "[a] always allow this command for this sub-agent run only";
+const HELP_ALWAYS_RUN: &str = "a  always allow this command for this sub-agent run only";
 const CONFIRM_ALWAYS_RUN: [&str; 2] = [
     "Enter: always allow this command for this sub-agent run only",
     "Any other key cancels",
 ];
 const AGENT_LABEL: &str = "sub-agent: ";
 const ASK_LABEL: &str = "The model asks:";
-const HELP_DECLINE: &str = "[n] decline to answer";
+const HELP_DECLINE: &str = "n  decline to answer";
 const WARNING_QUESTION: &str =
     "WARNING: the question is not fully shown, so it can only be declined";
 const WARNING: &str = "WARNING: the command is not fully shown, so it can only be denied";
@@ -431,6 +437,7 @@ impl Overlay {
         if body.len() + footer.len() < rows {
             body.push(String::new());
         }
+        let answers = body.len();
         body.extend(footer);
 
         let keys: &[(&str, &str)] = match (self.front_is_gone(), self.explaining) {
@@ -439,12 +446,36 @@ impl Overlay {
             (false, false) => &KEYS_WHY,
         };
         let height = u16::try_from(body.len()).unwrap_or(u16::MAX);
-        let area = Window::new(TITLE).size(width, height).keys(keys).open(
-            frame,
-            screen,
-            &crate::theme::PALETTE,
-        );
-        frame.render_widget(Paragraph::new(body.join("\n")), area);
+        let area = Window::new(TITLE)
+            .size(width, height)
+            .keys(keys)
+            .open(frame, screen, &PALETTE);
+        let lines: Vec<Line> = body
+            .into_iter()
+            .enumerate()
+            .map(|(at, text)| {
+                if at < answers {
+                    Line::from(text)
+                } else {
+                    answer_line(text)
+                }
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), area);
+    }
+}
+
+/// A line of the answers, with the key it starts with in the accent.
+fn answer_line(text: String) -> Line<'static> {
+    match text.split_once(KEY_GAP) {
+        Some((key, meaning)) if key.width() == 1 => Line::from(vec![
+            Span::styled(
+                key.to_owned(),
+                theme::ink(PALETTE.hi).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(format!("{KEY_GAP}{meaning}")),
+        ]),
+        _ => Line::from(text),
     }
 }
 
@@ -659,7 +690,7 @@ mod tests {
             drawn.contains("backend process is gone, cannot answer"),
             "{drawn}"
         );
-        assert!(!drawn.contains("[y] allow once"), "{drawn}");
+        assert!(!drawn.contains("y  allow once"), "{drawn}");
         assert_eq!((allowing, still_there), (vec![], true));
         assert_eq!(dismissing, vec![]);
         assert!(!overlay.is_active());
@@ -677,7 +708,7 @@ mod tests {
         let drawn = draw(&overlay, 80, 24);
 
         // Assert
-        assert!(drawn.contains("[y] allow once"), "{drawn}");
+        assert!(drawn.contains("y  allow once"), "{drawn}");
         assert!(!drawn.contains("backend process is gone"), "{drawn}");
     }
 
@@ -762,10 +793,10 @@ mod tests {
 
             // Assert
             assert!(
-                drawn.contains("WARNING") && drawn.contains("[n] deny"),
+                drawn.contains("WARNING") && drawn.contains("n  deny"),
                 "{drawn}"
             );
-            assert!(!drawn.contains("[y]"), "{drawn}");
+            assert!(!drawn.contains(HELP_ONCE), "{drawn}");
             assert_eq!(allowed, vec![]);
             assert_eq!(deny[0].decision, PermissionDecision::Deny);
         }
@@ -783,7 +814,7 @@ mod tests {
             let drawn = draw(&overlay, width, height);
 
             // Assert
-            for expected in ["[n] deny", "1 more waiting", "/very/long", tail] {
+            for expected in ["n  deny", "1 more waiting", "/very/long", tail] {
                 assert!(
                     drawn.contains(expected),
                     "{width}x{height} {expected}\n{drawn}"
@@ -1097,7 +1128,7 @@ mod tests {
 
         // Assert
         assert!(!drawn.contains("no saved grant"), "{drawn}");
-        assert!(again.contains("[y] allow once"), "{again}");
+        assert!(again.contains("y  allow once"), "{again}");
     }
 
     #[test]
@@ -1261,7 +1292,7 @@ mod tests {
         assert!(drawn.contains("Which file?"), "{drawn}");
         assert!(drawn.contains("[1] a.rs"), "{drawn}");
         assert!(drawn.contains("[2] b.rs"), "{drawn}");
-        assert!(drawn.contains("[n] decline to answer"), "{drawn}");
+        assert!(drawn.contains("n  decline to answer"), "{drawn}");
         assert!(!drawn.contains("allow"), "{drawn}");
     }
 

@@ -17,6 +17,8 @@ const BASIS_POINTS_PER_PERCENT: u32 = 100;
 const FULL_PERCENT: u32 = 100;
 /// A window is on pace while its use is within this many points of the share of time gone.
 const PACE_TOLERANCE_POINTS: i64 = 5;
+/// A forecast needs this share of the window behind it: one part in so many.
+const MIN_ELAPSED_SHARE: u64 = 20;
 const FIVE_HOUR: &str = "five_hour";
 const SEVEN_DAY: &str = "seven_day";
 const MONTHLY: &str = "monthly";
@@ -49,6 +51,43 @@ impl Pace {
 struct Window {
     used_bps: u32,
     resets_at: Option<u64>,
+}
+
+/// How full a window is, and how full it will be at its reset if use goes on as it did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forecast {
+    pub label: String,
+    pub used_percent: u32,
+    /// Missing until enough of a window of a known length has passed to tell.
+    pub percent_at_reset: Option<u32>,
+    pub resets_in: Option<String>,
+    /// When the window runs out, if that is before its reset.
+    pub full_in: Option<String>,
+}
+
+impl Forecast {
+    fn new(name: &str, window: &Window, now: u64) -> Self {
+        let used = u64::from(window.used_bps);
+        let full = u64::from(FULL_PERCENT * BASIS_POINTS_PER_PERCENT);
+        let left = window.resets_at.map(|at| at.saturating_sub(now));
+        let elapsed = window_seconds(name)
+            .zip(left)
+            .map(|(length, left)| (length, length.saturating_sub(left)))
+            .filter(|(length, elapsed)| *elapsed >= length / MIN_ELAPSED_SHARE);
+        let at_reset = elapsed.map(|(length, elapsed)| used * length / elapsed);
+        let full_in = elapsed
+            .filter(|_| used > 0 && used < full && at_reset.is_some_and(|share| share > full))
+            .map(|(_, elapsed)| (full - used) * elapsed / used);
+        let text = |seconds| long_duration(Duration::from_secs(seconds));
+        Self {
+            label: label(name),
+            used_percent: window.used_bps.div_ceil(BASIS_POINTS_PER_PERCENT),
+            percent_at_reset: at_reset
+                .and_then(|share| u32::try_from(share / u64::from(BASIS_POINTS_PER_PERCENT)).ok()),
+            resets_in: left.map(text),
+            full_in: full_in.map(text),
+        }
+    }
 }
 
 /// The windows last reported, by the provider's name for them.
@@ -100,17 +139,12 @@ impl Limits {
             .filter(move |(_, window)| window.resets_at.is_none_or(|at| at > now))
     }
 
-    /// The most used window as one status line part, such as `5h 62% left, resets in 2h 15m, ahead`.
+    /// How full each window is, and where its use is heading.
     #[must_use]
-    pub fn status_part(&self, now: u64) -> Option<String> {
-        let (name, window) = self.live(now).reduce(|best, next| {
-            if next.1.used_bps > best.1.used_bps {
-                next
-            } else {
-                best
-            }
-        })?;
-        Some(describe(name, window, now))
+    pub fn forecasts(&self, now: u64) -> Vec<Forecast> {
+        self.live(now)
+            .map(|(name, window)| Forecast::new(name, window, now))
+            .collect()
     }
 
     /// One line per window that has not reset, for `/limits`.
@@ -219,7 +253,7 @@ mod tests {
 
         // Assert
         assert_eq!(
-            limits.status_part(NOW).as_deref(),
+            limits.report(NOW).first().map(String::as_str),
             Some("5h 62% left, resets in 2h 00m, under")
         );
     }
@@ -252,19 +286,57 @@ mod tests {
     }
 
     #[test]
-    fn the_most_used_window_is_the_one_on_the_status_line() {
-        // Arrange
+    fn a_forecast_carries_the_use_so_far_to_the_reset() {
+        // Arrange: three of five hours have passed.
         let mut limits = Limits::default();
+        limits.apply(&five_hour(3900, 2));
 
         // Act
-        limits.apply(&report_of(&[
-            (FIVE_HOUR, 1000, Some(NOW + 3600)),
-            (SEVEN_DAY, 8000, Some(NOW + 86_400)),
-        ]));
+        let forecasts = limits.forecasts(NOW);
 
         // Assert
-        let part = limits.status_part(NOW).unwrap();
-        assert!(part.starts_with("7d 20% left, resets in 1d 0h"), "{part}");
+        assert_eq!(
+            forecasts,
+            [Forecast {
+                label: "5h".to_owned(),
+                used_percent: 39,
+                percent_at_reset: Some(65),
+                resets_in: Some("2h 00m".to_owned()),
+                full_in: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_window_that_fills_before_its_reset_says_when() {
+        // Arrange: three of five hours have passed.
+        let mut limits = Limits::default();
+        limits.apply(&five_hour(7500, 2));
+
+        // Act
+        let forecast = limits.forecasts(NOW).remove(0);
+
+        // Assert
+        assert_eq!(forecast.percent_at_reset, Some(125));
+        assert_eq!(forecast.full_in.as_deref(), Some("1h 00m"));
+    }
+
+    #[test]
+    fn a_window_that_just_opened_has_no_forecast() {
+        // Arrange
+        let mut limits = Limits::default();
+        limits.apply(&report_of(&[(
+            FIVE_HOUR,
+            500,
+            Some(NOW + FIVE_HOUR_SECONDS - 60),
+        )]));
+
+        // Act
+        let forecast = limits.forecasts(NOW).remove(0);
+
+        // Assert
+        assert_eq!(forecast.percent_at_reset, None);
+        assert_eq!(forecast.full_in, None);
     }
 
     #[test]
@@ -300,7 +372,7 @@ mod tests {
         limits.apply(&report_of(&[(FIVE_HOUR, 1000, Some(NOW + 60))]));
 
         // Assert
-        let part = limits.status_part(NOW).unwrap();
+        let part = limits.report(NOW).remove(0);
         assert!(part.starts_with("5h 10% left"), "{part}");
     }
 
@@ -311,7 +383,7 @@ mod tests {
         limits.apply(&report_of(&[(FIVE_HOUR, 9950, Some(NOW + 3600))]));
 
         // Act
-        let part = limits.status_part(NOW).unwrap();
+        let part = limits.report(NOW).remove(0);
 
         // Assert
         assert!(part.starts_with("5h 0% left"), "{part}");
@@ -324,7 +396,7 @@ mod tests {
         limits.apply(&report_of(&[(FIVE_HOUR, 9000, Some(NOW + 60))]));
 
         // Act and Assert
-        assert!(limits.status_part(NOW + 60).is_none());
+        assert_eq!(limits.forecasts(NOW + 60), Vec::new());
         assert_eq!(limits.report(NOW + 61), Vec::<String>::new());
     }
 
@@ -335,7 +407,7 @@ mod tests {
         limits.apply(&report_of(&[("primary", 4000, None)]));
 
         // Act
-        let part = limits.status_part(NOW).unwrap();
+        let part = limits.report(NOW).remove(0);
 
         // Assert
         assert_eq!(part, "primary 60% left");
@@ -348,7 +420,7 @@ mod tests {
         limits.apply(&report_of(&[(FIVE_HOUR, 12_000, Some(NOW + 3600))]));
 
         // Act
-        let part = limits.status_part(NOW).unwrap();
+        let part = limits.report(NOW).remove(0);
 
         // Assert
         assert!(part.starts_with("5h 0% left"), "{part}");
@@ -363,7 +435,7 @@ mod tests {
         limits.apply(&Event::Unknown);
 
         // Assert
-        assert_eq!(limits.status_part(NOW), None);
+        assert_eq!(limits.forecasts(NOW), Vec::new());
         assert_eq!(limits.report(NOW), Vec::<String>::new());
     }
 
@@ -374,7 +446,7 @@ mod tests {
         limits.apply(&report_of(&[("seven_day_opus", 3000, Some(NOW + 3600))]));
 
         // Act
-        let part = limits.status_part(NOW).unwrap();
+        let part = limits.report(NOW).remove(0);
 
         // Assert
         assert!(part.starts_with("seven day opus 70% left"), "{part}");

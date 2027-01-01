@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use aekit::tui::widgets::KeyHints;
+use aekit::tui::widgets::{KeyHints, Panel};
 use coda_abilities::{AbilityHandler, AbilityPolicy, all};
 use coda_config::config::AbilityTarget;
 use coda_config::tui::NotifyMode;
@@ -37,7 +37,9 @@ use crate::notify;
 use crate::paste;
 use crate::permission::{Overlay, PermissionPrompt, sanitize_line};
 use crate::picker::{self, Picker};
+use crate::repo;
 use crate::sessions::LinkCommand;
+use crate::shortcuts::ctrl;
 use crate::status::{Status, mode_name};
 use crate::theme::{self, PALETTE};
 use crate::todos;
@@ -53,48 +55,62 @@ const NOTIFY_CRASHED: &str = "backend crashed";
 const NOTIFY_LOST: &str = "connection lost";
 /// Longest tool name put in a notification, in characters.
 const NOTIFY_TOOL_CHARS: usize = 40;
+/// The badge of Amplified Engineer, which its tools open with.
+const BADGE: &str = " AE ";
 const NAME: &str = "Coda";
-/// The coda sign, which marks the last part of a piece of music.
-const LOGO: [&str; 3] = ["╭┼╮", "┼┼┼", "╰┼╯"];
-const FIRST_STEPS: [(&str, &str); 2] = [("/help", "commands"), ("@", "add a file")];
+const PROMPT_TITLE: &str = "Message";
+const BRANCH_MARK: &str = "ϓ";
 const KEYS: [(&str, &str); 5] = [
     ("/help", "commands"),
-    ("ctrl+k", "sessions"),
-    ("ctrl+o", "details"),
-    ("ctrl+s", "stash"),
-    ("ctrl+d", "quit"),
+    ("@", "files"),
+    (ctrl!("K"), "sessions"),
+    (ctrl!("O"), "details"),
+    (ctrl!("D"), "quit"),
 ];
-const STOP_HINT: &str = "ctrl+c to stop";
+const FIRST_STEPS: [(&str, &str); 4] = [
+    ("/help", "See every command"),
+    ("@", "Add a file to your message"),
+    (ctrl!("K"), "Go back to an earlier session"),
+    ("/theme", "Change the colors"),
+];
+/// The least blank cells between the two ends of a line.
+const END_GAP: usize = 2;
+const STOP_HINT: &str = ctrl!("", "C", " to stop");
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_STEP: Duration = Duration::from_millis(100);
 /// The columns left of the lines around the prompt, to line up with its text.
 const INSET: u16 = 2;
-/// The fewest rows a screen needs before the prompt gets rules around it, and
-/// before the transcript gets a blank row under it.
-const MIN_RULED_ROWS: u16 = 10;
+/// The smallest screen that has room for a title row and a frame around the prompt.
+const MIN_FRAMED_ROWS: u16 = 10;
+const MIN_FRAMED_COLUMNS: u16 = 36;
+/// The rows the frame of the prompt takes: its top and bottom edge.
+const FRAME_ROWS: u16 = 2;
+/// The fewest rows a screen needs before the transcript gets a blank row under it.
 const MIN_ROOMY_ROWS: u16 = 16;
-/// The line in front of the folder on the rule over the prompt.
-const RULE_LEAD: usize = 3;
 /// How long after an idle Ctrl+C a second one still quits.
 const QUIT_CONFIRM_WINDOW: Duration = Duration::from_secs(2);
-const QUIT_CONFIRM_NOTICE: &str = "Press Ctrl+C again to quit.";
+const QUIT_CONFIRM_NOTICE: &str = ctrl!("Press ", "C", " again to quit.");
 /// Shown after Ctrl+C in a running turn, where a second press cancels again.
-const BUSY_HINT: &str = "Cancelling. Esc then Ctrl+D to quit.";
+const BUSY_HINT: &str = ctrl!("Cancelling. Esc then ", "D", " to quit.");
 /// Rows a page key moves the transcript.
 /// Rows one step of the wheel moves.
 const WHEEL_ROWS: usize = 3;
 /// Shown in the transcript when no provider is enabled in the config.
 pub const SETUP_GUIDANCE: &str = "No provider is enabled. Run `coda init`, enable one in config.toml, then run `coda daemon restart`.";
 /// Closes the connection line after the daemon went away.
-pub const LOST_DAEMON_HINT: &str = "Ctrl+D quits. Run `coda` to start the daemon again.";
+pub const LOST_DAEMON_HINT: &str = ctrl!("", "D", " quits. Run `coda` to start the daemon again.");
 const NO_SESSIONS: &str = "the daemon has no sessions";
 const NO_PASTE_FOLDER: &str = "no session folder yet";
 const NO_COMPLETION_FOLDER: &str = "no session folder yet to complete paths in";
 const NO_FILE_MATCHES: &str = "no file matches";
 const MORE_CHOICES: &str = ", ...";
-const CLEARED: &str = "prompt cleared; Ctrl+S brings it back";
+const CLEARED: &str = ctrl!("prompt cleared; ", "S", " brings it back");
 const NOTHING_STASHED: &str = "nothing is stashed";
-const STASHED: &str = "prompt stashed; press Ctrl+S on an empty prompt to bring it back";
+const STASHED: &str = ctrl!(
+    "prompt stashed; press ",
+    "S",
+    " on an empty prompt to bring it back"
+);
 const ALREADY_PLANNING: &str = "the session is already in plan mode";
 const NO_LIMITS: &str = "no plan limits reported yet";
 const NO_DIFF: &str = "this daemon cannot show a diff";
@@ -191,6 +207,8 @@ pub struct App {
     session: Option<SessionId>,
     /// The folder the session works in, once a session has started.
     cwd: Option<String>,
+    /// The branch the folder was on at the start of the session or the end of a turn.
+    branch: Option<String>,
     status: Status,
     overlay: Overlay,
     link: Option<UnboundedSender<LinkCommand>>,
@@ -243,6 +261,7 @@ impl App {
             diff_view: None,
             session: None,
             cwd: None,
+            branch: None,
             status: Status::new(),
             overlay: Overlay::default(),
             link: None,
@@ -345,12 +364,14 @@ impl App {
             LinkEvent::SessionStarted(info) => {
                 self.chat.clear();
                 self.chat.set_header(header(Some(&info.cwd)));
+                self.chat.set_agent(agent_name(info.backend));
                 self.todos.clear();
                 self.status.set_session(info.backend, info.model);
                 self.status.set_mode(info.mode);
                 self.plan_draft = None;
                 self.plan = None;
                 self.cwd = Some(info.cwd);
+                self.refresh_branch();
                 self.session = Some(info.id);
                 self.last_active_ms = None;
                 self.compacting_since = None;
@@ -472,12 +493,13 @@ impl App {
         }
         self.chat.apply(event);
         self.status.apply(event);
-        if let Some(mut fold) = self.work.apply(event, now) {
+        if let Some(mut line) = self.work.apply(event, now) {
             if let Some(model) = self.status.model() {
-                fold.line.push_str(" · ");
-                fold.line.push_str(model);
+                line.push_str(" · ");
+                line.push_str(model);
             }
-            self.chat.push_fold(fold);
+            self.chat.push_settled(line);
+            self.refresh_branch();
         }
     }
 
@@ -625,7 +647,7 @@ impl App {
                 self.quit = true;
             }
         } else if ctrl && key.code == KeyCode::Char('o') {
-            self.chat.toggle_fold();
+            self.chat.toggle_work();
         } else if ctrl && key.code == KeyCode::Char('e') {
             self.chat.toggle_error();
         } else if ctrl && key.code == KeyCode::Char('s') {
@@ -1012,13 +1034,11 @@ impl App {
                 return;
             }
             Command::Limits => {
-                let lines = self.status.limit_lines();
-                if lines.is_empty() {
-                    self.chat.push_notice(NO_LIMITS.to_owned());
-                }
-                for line in lines {
-                    self.chat.push_notice(line);
-                }
+                self.show_limits();
+                return;
+            }
+            Command::Theme(name) => {
+                self.switch_theme(name.as_deref());
                 return;
             }
             Command::Quit => {
@@ -1186,48 +1206,48 @@ impl App {
         let live = self.live_line(now);
         let todo_lines = todos::styled(&self.todos);
         let todo_rows = u16::try_from(todo_lines.len()).unwrap_or(u16::MAX);
-        let rule = u16::from(screen.height >= MIN_RULED_ROWS);
+        let framed = screen.height >= MIN_FRAMED_ROWS && screen.width >= MIN_FRAMED_COLUMNS;
+        let frame_rows = if framed { FRAME_ROWS } else { 0 };
+        let panel = Panel::new(PROMPT_TITLE)
+            .focused(true)
+            .block(&PALETTE, screen);
+        let prompt_width = if framed {
+            panel.inner(screen).width
+        } else {
+            screen.width
+        };
         let space = u16::from(screen.height >= MIN_ROOMY_ROWS);
         let live_space = if live.is_some() { space } else { 0 };
-        let [
-            body,
-            _,
-            todo_row,
-            live_row,
-            _,
-            top_rule,
-            input,
-            bottom_rule,
-            status,
-            hints,
-        ] = Layout::vertical([
+        let [title, body, _, todo_row, live_row, _, prompt, bottom] = Layout::vertical([
+            Constraint::Length(u16::from(framed)),
             Constraint::Min(1),
             Constraint::Length(space),
             Constraint::Length(todo_rows),
             Constraint::Length(u16::from(live.is_some())),
             Constraint::Length(live_space),
-            Constraint::Length(rule),
-            Constraint::Length(self.input.rows(screen.width)),
-            Constraint::Length(rule),
-            Constraint::Length(1),
+            Constraint::Length(self.input.rows(prompt_width) + frame_rows),
             Constraint::Length(1),
         ])
         .areas(screen);
+        self.render_title(frame, title);
         self.chat.render(frame, body);
         frame.render_widget(Paragraph::new(todo_lines), inset(todo_row));
         if let Some(live) = live {
-            frame.render_widget(live, live_row);
+            frame.render_widget(live, inset(live_row));
         }
-        frame.render_widget(self.rule(top_rule.width, true), top_rule);
+        let input = if framed {
+            let inner = panel.inner(prompt);
+            frame.render_widget(panel, prompt);
+            inner
+        } else {
+            prompt
+        };
         self.input.render(
             frame,
             input,
             !self.overlay.is_active() && self.picker.is_none(),
         );
-        frame.render_widget(self.rule(bottom_rule.width, false), bottom_rule);
-        self.status.render(frame, inset(status));
-        let hints = inset(hints);
-        frame.render_widget(self.hint_line(now, hints.width), hints);
+        self.render_bottom(frame, bottom, now, framed);
         self.overlay.render(frame, frame.area());
         if let Some(open) = self.picker.as_ref().filter(|_| !self.overlay.is_active()) {
             open.render(frame, frame.area());
@@ -1272,51 +1292,131 @@ impl App {
         Some(Line::from(spans))
     }
 
-    /// A line across the screen, with the folder of the session when `named`.
-    fn rule(&self, width: u16, named: bool) -> Line<'static> {
-        let width = usize::from(width);
-        let line = theme::ink(PALETTE.border);
-        let folder = self
-            .cwd
-            .as_deref()
-            .filter(|_| named)
-            .and_then(|cwd| Path::new(cwd).file_name())
-            .map(|name| format!(" {} ", sanitize_line(&name.to_string_lossy())))
-            .filter(|name| name.width() + RULE_LEAD < width);
-        match folder {
-            Some(name) => Line::from(vec![
-                Span::styled("─".repeat(RULE_LEAD), line),
-                Span::styled(name.clone(), theme::quiet()),
-                Span::styled("─".repeat(width - RULE_LEAD - name.width()), line),
-            ]),
-            None => Line::styled("─".repeat(width), line),
+    /// The folder of the session and the branch it is on.
+    fn place(&self) -> Option<Vec<Span<'static>>> {
+        let folder = Path::new(self.cwd.as_deref()?).file_name()?;
+        let folder = sanitize_line(&folder.to_string_lossy());
+        let mut spans = vec![Span::styled(folder, theme::ink(PALETTE.fg))];
+        if let Some(branch) = &self.branch {
+            let text = format!(" {BRANCH_MARK} {branch}");
+            spans.push(Span::styled(text, theme::quiet()));
+        }
+        Some(spans)
+    }
+
+    /// Draws the title row: the badge and the name, and at the right the state
+    /// of the session.
+    fn render_title(&self, frame: &mut Frame, area: Rect) {
+        let bold = Modifier::BOLD;
+        let name = Line::from(vec![
+            Span::styled(BADGE, theme::button().add_modifier(bold)),
+            Span::styled(
+                format!(" {NAME}"),
+                theme::ink(PALETTE.title).add_modifier(bold),
+            ),
+        ]);
+        let room = usize::from(area.width).saturating_sub(name.width() + END_GAP + 1);
+        let state = self.status.line(self.place(), room);
+        frame.render_widget(name, area);
+        frame.render_widget(state.right_aligned(), without_last_cell(area));
+    }
+
+    /// Draws the last line of the screen: the keys to know, and news at the
+    /// right, which wins when room is short. Without a title row the state of
+    /// the session takes the place of the keys.
+    fn render_bottom(&self, frame: &mut Frame, area: Rect, now: Instant, titled: bool) {
+        let area = Rect {
+            x: area.x + 1.min(area.width),
+            width: area.width.saturating_sub(2),
+            ..area
+        };
+        let width = usize::from(area.width);
+        let news = self.news(now).unwrap_or_default();
+        let room = width.saturating_sub(news.width() + END_GAP);
+        let left = if titled {
+            key_line(room)
+        } else {
+            self.status.line(self.place(), room)
+        };
+        frame.render_widget(left, area);
+        if news.width() > width {
+            frame.render_widget(news, area);
+        } else {
+            frame.render_widget(news.right_aligned(), area);
         }
     }
 
-    /// The last line of the screen: news about the link, or the keys to know.
-    fn hint_line(&self, now: Instant, width: u16) -> Line<'static> {
+    /// Lists the tokens used and the plan limits.
+    fn show_limits(&mut self) {
+        let limits = self.status.limit_lines();
+        let none = limits.is_empty().then(|| NO_LIMITS.to_owned());
+        for line in self
+            .status
+            .token_line()
+            .into_iter()
+            .chain(limits)
+            .chain(none)
+        {
+            self.chat.push_notice(line);
+        }
+    }
+
+    fn switch_theme(&mut self, name: Option<&str>) {
+        let notice = match theme::switch(name) {
+            Ok(name) => {
+                self.chat.restyle();
+                self.chat.set_header(header(self.cwd.as_deref()));
+                format!(
+                    "theme: {name}; to keep it, set `theme = \"{name}\"` under [tui] in config.toml"
+                )
+            }
+            Err(reason) => reason,
+        };
+        self.chat.push_notice(notice);
+    }
+
+    /// Reads which branch the session's folder is on now.
+    fn refresh_branch(&mut self) {
+        self.branch = self
+            .cwd
+            .as_deref()
+            .and_then(|cwd| repo::branch(Path::new(cwd)))
+            .map(|name| sanitize_line(&name));
+    }
+
+    /// What the user should know now about the link, a key or the cache.
+    fn news(&self, now: Instant) -> Option<Line<'static>> {
         let lost = matches!(self.connection, ConnectionState::Disconnected(_));
         if let Some((shown_at, hint)) = &self.hint
             && !lost
             && now.duration_since(*shown_at) <= QUIT_CONFIRM_WINDOW
         {
-            return Line::styled(hint.to_string(), theme::ink(PALETTE.warn));
+            return Some(Line::styled(hint.to_string(), theme::ink(PALETTE.warn)));
         }
         match &self.connection {
-            ConnectionState::Connecting => Line::styled("Connecting to the daemon", theme::quiet()),
-            ConnectionState::Connected => match self.cache_hint_line(unix_ms()) {
-                Some(line) => Line::styled(line, theme::ink(PALETTE.warn)),
-                None => key_line(usize::from(width)),
-            },
-            ConnectionState::Failed(reason) => Line::styled(
+            ConnectionState::Connecting => {
+                Some(Line::styled("Connecting to the daemon", theme::quiet()))
+            }
+            ConnectionState::Connected => self
+                .cache_hint_line(unix_ms())
+                .map(|line| Line::styled(line, theme::ink(PALETTE.warn))),
+            ConnectionState::Failed(reason) => Some(Line::styled(
                 format!("Not connected: {reason}"),
                 theme::ink(PALETTE.error),
-            ),
-            ConnectionState::Disconnected(reason) => Line::styled(
+            )),
+            ConnectionState::Disconnected(reason) => Some(Line::styled(
                 format!("{LOST_DAEMON_HINT} Disconnected from the daemon: {reason}"),
                 theme::ink(PALETTE.error),
-            ),
+            )),
         }
+    }
+}
+
+fn inset(area: Rect) -> Rect {
+    Rect {
+        x: area.x + INSET.min(area.width),
+        width: area.width.saturating_sub(INSET),
+        ..area
     }
 }
 
@@ -1329,35 +1429,49 @@ fn key_line(width: usize) -> Line<'static> {
         .unwrap_or_default()
 }
 
-fn inset(area: Rect) -> Rect {
+fn without_last_cell(area: Rect) -> Rect {
     Rect {
-        x: area.x + INSET.min(area.width),
-        width: area.width.saturating_sub(INSET),
+        width: area.width.saturating_sub(1),
         ..area
     }
 }
 
-/// What a transcript opens with: the name, the folder and the first steps.
+/// What a transcript opens with: the folder and the first steps.
 fn header(cwd: Option<&str>) -> Vec<Line<'static>> {
-    let accent = theme::ink(PALETTE.hi);
-    let name = vec![
-        Span::styled(NAME, accent.add_modifier(Modifier::BOLD)),
-        Span::styled(concat!(" v", env!("CARGO_PKG_VERSION")), theme::quiet()),
-    ];
-    let folder = cwd.map(|cwd| Span::styled(sanitize_line(&short_path(cwd)), theme::quiet()));
-    let steps = KeyHints::new(&FIRST_STEPS).line(&PALETTE).spans;
-    let mut lines: Vec<_> = LOGO
+    let indent = " ".repeat(usize::from(INSET));
+    let folder = cwd.map_or_default(|cwd| sanitize_line(&short_path(cwd)));
+    let key = theme::ink(PALETTE.hi).add_modifier(Modifier::BOLD);
+    let title = theme::ink(PALETTE.title).add_modifier(Modifier::BOLD);
+    let widest = FIRST_STEPS
+        .map(|(key, _)| key.width())
         .into_iter()
-        .zip([name, folder.into_iter().collect(), steps])
-        .map(|(logo, text)| {
-            let mut spans = vec![Span::styled(format!("  {logo}  "), accent)];
-            spans.extend(text);
-            Line::from(spans)
-        })
-        .collect();
-    lines.insert(0, Line::default());
+        .max()
+        .unwrap_or(0);
+    let mut lines = vec![
+        Line::default(),
+        Line::from(vec![
+            Span::styled(format!("{indent}New session"), title),
+            Span::styled(format!("  {folder}"), theme::quiet()),
+        ]),
+    ];
+    lines.extend(FIRST_STEPS.map(|(name, text)| {
+        let gap = " ".repeat(widest - name.width() + usize::from(INSET));
+        Line::from(vec![
+            Span::styled(format!("{indent}{name}{gap}"), key),
+            Span::styled(text, theme::ink(PALETTE.fg)),
+        ])
+    }));
     lines.push(Line::default());
     lines
+}
+
+/// What the agent of a backend goes by in the transcript.
+fn agent_name(backend: BackendKind) -> &'static str {
+    match backend {
+        BackendKind::ClaudeCode | BackendKind::Anthropic => "Claude",
+        BackendKind::CodexAppServer | BackendKind::CodexExec => "Codex",
+        _ => NAME,
+    }
 }
 
 /// `path` with the home folder as `~`.
@@ -1770,7 +1884,7 @@ mod tests {
     }
 
     #[test]
-    fn the_status_line_shows_backend_model_and_tokens() {
+    fn the_line_under_the_prompt_shows_the_model() {
         // Arrange
         let mut app = App::new();
 
@@ -1788,8 +1902,8 @@ mod tests {
         }));
 
         // Assert
-        let screen = screen(&app);
-        assert!(screen.contains("faux · m-1 · in 7 out 3"), "{screen}");
+        let screen = roomy(&app).join("\n");
+        assert!(screen.contains("m-1"), "{screen}");
     }
 
     fn linked() -> (App, UnboundedReceiver<LinkCommand>) {
@@ -1862,10 +1976,10 @@ mod tests {
             vec![LinkCommand::Send("q hi".to_owned())]
         );
         assert!(!app.should_quit());
-        assert!(!screen(&app).contains("❯ q hi"));
+        assert!(!screen(&app).contains("q hi"));
         app.handle_event(LinkEvent::UserMessage("q hi".to_owned()));
         let screen = screen(&app);
-        assert!(screen.contains("❯ q hi"), "{screen}");
+        assert!(screen.contains("q hi"), "{screen}");
     }
 
     #[test]
@@ -2041,7 +2155,7 @@ mod tests {
         // Assert
         let shown = screen(&app);
         assert!(!shown.contains("old text"), "{shown}");
-        assert!(shown.contains("faux · m-1"), "{shown}");
+        assert!(shown.contains("m-1"), "{shown}");
         assert!(shown.contains("could not send"), "{shown}");
     }
 
@@ -2082,7 +2196,8 @@ mod tests {
         let shown = tall_screen(&app);
         assert!(shown.contains("Sessions"), "{shown}");
         assert!(shown.contains("working"), "{shown}");
-        assert!(shown.contains("fix it #s-7"), "{shown}");
+        assert!(shown.contains("fix it"), "{shown}");
+        assert!(shown.contains("#s-7"), "{shown}");
     }
 
     #[test]
@@ -2138,7 +2253,7 @@ mod tests {
         app.handle_key(press(KeyCode::Enter));
 
         // Assert
-        assert!(narrowed.contains("filter: alp"), "{narrowed}");
+        assert!(narrowed.contains("› alp"), "{narrowed}");
         assert!(!narrowed.contains("beta"), "{narrowed}");
         assert_eq!(
             sent(&mut commands),
@@ -3033,7 +3148,7 @@ mod tests {
         app.handle_key(press(KeyCode::Enter));
 
         // Assert
-        assert!(shown.contains("❯ first"), "{shown}");
+        assert!(shown.contains("› first"), "{shown}");
         assert!(shown.contains("  second"), "{shown}");
         assert_eq!(before_enter, Vec::<LinkCommand>::new());
         assert_eq!(
@@ -3158,7 +3273,11 @@ mod tests {
 
         // Assert
         assert_eq!(cleared.0, "");
-        assert!(cleared.1.contains("Ctrl+S brings it back"), "{}", cleared.1);
+        assert!(
+            cleared.1.contains(ctrl!("", "S", " brings it back")),
+            "{}",
+            cleared.1
+        );
         assert_eq!(app.input.text(), "a long draft");
     }
 
@@ -3313,9 +3432,9 @@ mod tests {
 
         // Assert
         let rows: Vec<&str> = shown.lines().collect();
-        assert!(rows[rows.len() - 6].starts_with("❯ one"), "{shown}");
-        assert!(rows[rows.len() - 5].starts_with("  two"), "{shown}");
-        assert!(rows[rows.len() - 4].starts_with("  three"), "{shown}");
+        assert!(rows[rows.len() - 5].starts_with("│ › one"), "{shown}");
+        assert!(rows[rows.len() - 4].starts_with("│   two"), "{shown}");
+        assert!(rows[rows.len() - 3].starts_with("│   three"), "{shown}");
     }
 
     #[test]
@@ -3799,7 +3918,7 @@ mod tests {
 
         // Assert
         let shown = wide_screen(&app);
-        assert!(shown.contains("faux · claude-fast"), "{shown}");
+        assert!(shown.contains("claude-fast"), "{shown}");
         assert!(shown.contains("model is now claude-fast"), "{shown}");
     }
 
@@ -3824,7 +3943,7 @@ mod tests {
             shown.contains("the transcript is not carried over to the new session"),
             "{shown}"
         );
-        assert!(shown.contains("anthropic · m-1"), "{shown}");
+        assert!(shown.contains("m-1"), "{shown}");
     }
 
     fn screen_at(app: &App, now: Instant) -> String {
@@ -3948,7 +4067,7 @@ mod tests {
 
         // Assert
         let shown = screen_at(&app, now);
-        assert!(shown.contains("Ctrl+D quits"), "{shown}");
+        assert!(shown.contains(ctrl!("", "D", " quits")), "{shown}");
         assert!(!shown.contains(QUIT_CONFIRM_NOTICE), "{shown}");
     }
 
@@ -4101,7 +4220,7 @@ mod tests {
     }
 
     #[test]
-    fn a_settled_turn_folds_into_one_line_in_the_transcript() {
+    fn a_settled_turn_lists_its_calls_and_says_how_long_it_took() {
         // Arrange
         let mut app = App::new();
         let t0 = Instant::now();
@@ -4122,38 +4241,30 @@ mod tests {
             shown.contains("Worked for 3m 12s: ran 1 command"),
             "{shown}"
         );
-        assert!(shown.contains("ctrl+o to expand"), "{shown}");
+        assert!(shown.contains("Bash  ls"), "{shown}");
+        assert!(shown.contains("Edit  a.rs"), "{shown}");
     }
 
     #[test]
-    fn ctrl_o_expands_the_fold_and_again_folds_it() {
+    fn ctrl_o_lists_every_read_of_a_long_group_and_again_cuts_it() {
         // Arrange
-        let mut app = App::new();
-        let t0 = Instant::now();
-        app.handle_event_at(
-            tool_event("1", "Bash", "ls -la", ToolCallStatus::Started),
-            t0,
-        );
-        app.handle_event_at(
-            tool_event("1", "Bash", "ls -la", ToolCallStatus::Succeeded),
-            t0,
-        );
-        app.handle_event_at(turn_result(), t0);
-        let ctrl_o = key(
-            KeyCode::Char('o'),
-            KeyModifiers::CONTROL,
-            KeyEventKind::Press,
-        );
+        let (mut app, _commands) = linked();
+        for n in 0..8 {
+            let file = format!("{n}.rs");
+            let read = tool_event(&file, "Read", &file, ToolCallStatus::Succeeded);
+            app.handle_event(read);
+        }
+        let control_o = key_with(KeyCode::Char('o'), KeyModifiers::CONTROL);
 
         // Act
-        app.handle_key(ctrl_o);
-        let open = screen(&app);
-        app.handle_key(ctrl_o);
-        let closed = screen(&app);
+        app.handle_key(control_o);
+        let open = roomy(&app).join("\n");
+        app.handle_key(control_o);
+        let closed = roomy(&app).join("\n");
 
         // Assert
-        assert!(open.contains("Bash: ls -la"), "{open}");
-        assert!(!closed.contains("Bash: ls -la"), "{closed}");
+        assert!(open.contains("Read  7.rs"), "{open}");
+        assert!(!closed.contains("Read  7.rs"), "{closed}");
         assert_eq!(app.input.text(), "");
     }
 
@@ -4275,7 +4386,10 @@ mod tests {
         let shown = wide_screen_at(&app, t0 + Duration::from_secs(64));
 
         // Assert
-        assert!(shown.contains("Working 1m 04s · ctrl+c to stop"), "{shown}");
+        assert!(
+            shown.contains(ctrl!("Working 1m 04s · ", "C", " to stop")),
+            "{shown}"
+        );
     }
 
     #[test]
@@ -4302,7 +4416,7 @@ mod tests {
         assert!(early.contains("Stopping"), "{early}");
         assert!(!early.contains("Working"), "{early}");
         assert!(
-            late.contains("not responding, press Ctrl+C again to force stop"),
+            late.contains(ctrl!("not responding, press ", "C", " again to force stop")),
             "{late}"
         );
     }
@@ -4363,7 +4477,7 @@ mod tests {
 
         // Assert
         assert!(
-            offered.contains("press Ctrl+C again to force stop"),
+            offered.contains(ctrl!("press ", "C", " again to force stop")),
             "{offered}"
         );
         assert_eq!(sent(&mut commands), vec![LinkCommand::ForceCancel]);
@@ -4458,7 +4572,7 @@ mod tests {
         let mut app = app_with_lines(3);
 
         // Act
-        drag(&mut app, (2, 4), (5, 5));
+        drag(&mut app, (2, 5), (5, 6));
 
         // Assert
         assert_eq!(app.take_copy().as_deref(), Some("line 0\nline"));
@@ -4539,7 +4653,7 @@ mod tests {
         let last = screen(&app);
 
         // Assert
-        assert!(first.contains("line 0"), "{first}");
+        assert!(first.contains("New session"), "{first}");
         assert!(last.contains("line 49"), "{last}");
     }
 
@@ -4569,7 +4683,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_opens_with_the_name_the_folder_and_the_first_steps() {
+    fn a_new_session_opens_with_the_name_and_the_folder() {
         // Arrange
         let mut app = App::new();
 
@@ -4578,13 +4692,12 @@ mod tests {
 
         // Assert
         let shown = roomy(&app).join("\n");
-        assert!(shown.contains("Coda"), "{shown}");
+        assert!(shown.contains(" AE  Coda "), "{shown}");
         assert!(shown.contains(&session("s-1").cwd), "{shown}");
-        assert!(shown.contains("/help"), "{shown}");
     }
 
     #[test]
-    fn the_prompt_sits_between_two_rules_with_the_folder_on_the_first() {
+    fn the_title_row_names_the_folder_and_the_prompt_has_a_frame() {
         // Arrange
         let mut app = App::new();
         let mut info = session("s-1");
@@ -4595,10 +4708,29 @@ mod tests {
         let rows = roomy(&app);
 
         // Assert
-        let at = rows.iter().position(|row| row.starts_with('❯')).unwrap();
-        assert!(rows[at - 1].starts_with("───"), "{rows:#?}");
-        assert!(rows[at - 1].contains(" orchard "), "{rows:#?}");
-        assert!(rows[at + 1].starts_with("───"), "{rows:#?}");
+        assert!(rows[0].starts_with(" AE  Coda"), "{rows:#?}");
+        assert!(rows[0].contains("orchard"), "{rows:#?}");
+        let at = rows.iter().position(|row| row.starts_with("│ ›")).unwrap();
+        assert!(rows[at - 1].starts_with("╭─ Message"), "{rows:#?}");
+        assert!(rows[at + 1].starts_with('╰'), "{rows:#?}");
+    }
+
+    #[test]
+    fn the_folder_shows_the_branch_it_is_on() {
+        // Arrange
+        let mut app = App::new();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/side\n").unwrap();
+        let mut info = session("s-1");
+        info.cwd = dir.path().display().to_string();
+
+        // Act
+        app.handle_event(LinkEvent::SessionStarted(info));
+
+        // Assert
+        let shown = roomy(&app).join("\n");
+        assert!(shown.contains(" ϓ side"), "{shown}");
     }
 
     #[test]
@@ -4611,10 +4743,10 @@ mod tests {
         let rows = roomy(&app);
 
         // Assert
-        let prompt = rows.iter().position(|row| row.starts_with('❯')).unwrap();
+        let prompt = rows.iter().position(|row| row.contains("›")).unwrap();
         let live = rows.iter().position(|row| row.contains("Working")).unwrap();
         assert!(live < prompt, "{rows:#?}");
-        assert!(rows[live].contains("ctrl+c to stop"), "{rows:#?}");
+        assert!(rows[live].contains(ctrl!("", "C", " to stop")), "{rows:#?}");
     }
 
     #[test]
@@ -4631,6 +4763,6 @@ mod tests {
 
         // Assert
         let shown = roomy(&app).join("\n");
-        assert!(shown.contains("✻ Worked for 4s · m-1"), "{shown}");
+        assert!(shown.contains("Worked for 4s · m-1"), "{shown}");
     }
 }

@@ -239,10 +239,11 @@ A different argument or a changed result starts the count again, so a poll whose
 | `cache_ttl_secs` | integer | `300` | How many seconds without a message or a turn end before the UI assumes the prompt cache is gone. How long the cache lasts depends on the provider and the plan (the usage report of one Claude Code plan splits its cache writes into five-minute and one-hour parts), so set this to match yours. `0` turns the cache hint off. |
 | `cache_hint_tokens` | integer | `50000` | The smallest context, in tokens, that gets the hint `cache likely expired: the next message resends about N tokens`. The size is what the last model call held, the same number the context meter uses. |
 | `mouse` | boolean | `true` | Take mouse reports from the terminal. The wheel then scrolls the transcript, and a drag selects text and copies it. With `false` the terminal does its own selecting, and the keys scroll the transcript. |
+| `theme` | string | `"default"` | The colors to start with: `default`, `spectrum`, `safe`, `dark`, `light`, `contrast` or `mono`. `CODA_THEME` wins over it, and a nonempty `NO_COLOR` selects `mono`. `/theme` changes the colors while Coda runs. |
 
 ### Context meter
 
-The status line shows a bar and `41% of 200k` once the terminal UI knows how full the model's context is and how big its window is. It is the share of the window that the last model call held, counting cached input, and it is not a running total, so it falls after a compaction. A `usage` event carries it in an optional `context` object (`used_tokens` and `window_tokens`). The terminal UI keeps the last one, and a `usage` event without one (a sub-agent's or a compaction's) leaves the meter as it was. The share rounds down and the window is cut to whole thousands or millions. A percentage over 100 shows as 100%.
+The title row shows `Ctx 41%` once the terminal UI knows how full the model's context is and how big its window is. It is the share of the window that the last model call held, counting cached input, and it is not a running total, so it falls after a compaction. A `usage` event carries it in an optional `context` object (`used_tokens` and `window_tokens`). The terminal UI keeps the last one, and a `usage` event without one (a sub-agent's or a compaction's) leaves the meter as it was. The share rounds down. A percentage over 100 shows as 100%.
 
 Where each backend gets it:
 

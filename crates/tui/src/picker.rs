@@ -7,7 +7,7 @@
 use std::cmp::Reverse;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use aekit::tui::widgets::Window;
 use coda_protocol::methods::{SessionAttention, SessionStatus, SessionSummary};
@@ -15,16 +15,20 @@ use coda_protocol::types::SessionId;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::permission::sanitize_line;
 use crate::status::backend_name;
+use crate::theme::{self, PALETTE};
 
 const TITLE: &str = "Sessions";
 const KEYS: [(&str, &str); 2] = [("Enter", "resume"), ("Esc", "close")];
-const FILTER_LABEL: &str = "filter: ";
+const FILTER_MARK: &str = "› ";
+const FILTER_HINT: &str = "Type to find a session";
+const WAITING_MARK: &str = "!";
+const WORKING_MARK: &str = "●";
+const IDLE_MARK: &str = "○";
 const NO_MATCH: &str = "no session matches";
 const NO_MESSAGE: &str = "(no message yet)";
 const APPROVAL: &str = "approval needed";
@@ -33,12 +37,13 @@ const WORKING: &str = "working";
 const IDLE: &str = "idle";
 /// Width of the column that names what a session waits for.
 const STATE_WIDTH: usize = 15;
-/// Terminal cells a title may take, so the backend and age stay in view.
-const TITLE_CELLS: usize = 40;
+/// Widths that fit the longest backend name and age, so the columns line up.
+const BACKEND_WIDTH: usize = 11;
+const AGE_WIDTH: usize = 8;
 const CLIP_MARK: &str = "...";
 const CONTENT_WIDTH: u16 = 100;
-/// Rows above the list: the filter line.
-const FILTER_ROWS: u16 = 1;
+/// Rows above the list: the filter and a blank one.
+const FILTER_ROWS: u16 = 2;
 const PAGE_ROWS: usize = 5;
 const MS_PER_SECOND: i64 = 1000;
 const SECONDS_PER_MINUTE: i64 = 60;
@@ -210,15 +215,31 @@ impl Picker {
         Action::None
     }
 
-    fn line(row: &Row) -> String {
-        format!(
-            "{:<STATE_WIDTH$} {} #{} | {} | {}",
-            row.state,
-            clip(&row.title, TITLE_CELLS),
-            row.id,
-            row.backend,
-            row.age
-        )
+    /// A row of the list: what it waits for, its title, and its id, backend and age.
+    fn line(row: &Row, selected: bool, width: usize) -> Line<'static> {
+        let (mark, state) = match row.state {
+            APPROVAL | INPUT => (WAITING_MARK, PALETTE.warn),
+            WORKING => (WORKING_MARK, PALETTE.live),
+            _ => (IDLE_MARK, PALETTE.inactive),
+        };
+        let head = format!("{mark} {:<STATE_WIDTH$}  ", row.state);
+        let tail = format!(
+            "  #{}  {:<BACKEND_WIDTH$}  {:>AGE_WIDTH$}",
+            row.id, row.backend, row.age
+        );
+        let room = width.saturating_sub(head.width() + tail.width());
+        let title = clip(&row.title, room);
+        let gap = " ".repeat(room.saturating_sub(title.width()));
+        let line = Line::from(vec![
+            Span::styled(head, theme::ink(state)),
+            Span::styled(title, theme::ink(PALETTE.title)),
+            Span::styled(gap + &tail, theme::quiet()),
+        ]);
+        if selected {
+            line.style(theme::selected())
+        } else {
+            line
+        }
     }
 
     pub fn render(&self, frame: &mut Frame, screen: Rect) {
@@ -232,20 +253,30 @@ impl Picker {
         let area = Window::new(TITLE)
             .size(CONTENT_WIDTH, wanted)
             .keys(&KEYS)
-            .open(frame, screen, &crate::theme::PALETTE);
+            .open(frame, screen, &PALETTE);
         let room = usize::from(area.height.saturating_sub(FILTER_ROWS)).max(1);
         let first = (self.selected + 1).saturating_sub(room);
-        let mut lines = vec![Line::from(format!("{FILTER_LABEL}{}", self.filter))];
+        let filter = if self.filter.is_empty() {
+            Span::styled(FILTER_HINT, theme::quiet())
+        } else {
+            Span::styled(self.filter.clone(), theme::ink(PALETTE.title))
+        };
+        let mut lines = vec![
+            Line::from(vec![
+                Span::styled(FILTER_MARK, theme::ink(PALETTE.hi)),
+                filter,
+            ]),
+            Line::default(),
+        ];
         if visible.is_empty() {
             lines.push(Line::from(NO_MATCH));
         }
         for (at, row) in visible.iter().enumerate().skip(first).take(room) {
-            let style = if at == self.selected {
-                Style::default().add_modifier(Modifier::REVERSED)
-            } else {
-                Style::default()
-            };
-            lines.push(Line::from(Span::styled(Self::line(row), style)));
+            lines.push(Self::line(
+                row,
+                at == self.selected,
+                usize::from(area.width),
+            ));
         }
         frame.render_widget(Paragraph::new(lines), area);
     }
@@ -393,12 +424,12 @@ mod tests {
         );
 
         // Act
-        let shown = screen(110, 8, |frame| picker.render(frame, frame.area()));
+        let shown = screen(110, 12, |frame| picker.render(frame, frame.area()));
 
         // Assert
-        assert!(shown.contains("#1 | faux | just now"), "{shown}");
-        assert!(shown.contains("#2 | faux | just now"), "{shown}");
-        assert!(!shown.contains(&"w".repeat(41)), "{shown}");
+        assert!(shown.contains("#1  faux         just now"), "{shown}");
+        assert!(shown.contains("#2  faux         just now"), "{shown}");
+        assert!(!shown.contains(&long), "{shown}");
     }
 
     #[test]
@@ -407,26 +438,42 @@ mod tests {
         let picker = mixed();
 
         // Act
-        let shown = screen(110, 12, |frame| picker.render(frame, frame.area()));
+        let shown = screen(110, 16, |frame| picker.render(frame, frame.area()));
 
         // Assert
-        assert!(
-            shown.contains("approval needed needs a yes #4 | faux | 2m ago"),
-            "{shown}"
-        );
-        assert!(
-            shown.contains("input needed    asked a question #3 | faux | 1m ago"),
-            "{shown}"
-        );
-        assert!(
-            shown.contains("working         running now #2 | faux | just now"),
-            "{shown}"
-        );
-        assert!(
-            shown.contains("idle            (no message yet) #5 | faux | just now"),
-            "{shown}"
-        );
-        assert!(shown.contains("old done #1 | faux | 15m ago"), "{shown}");
+        let rows: Vec<String> = shown
+            .lines()
+            .map(|row| row.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        for expected in [
+            "! approval needed needs a yes #4 faux 2m ago",
+            "! input needed asked a question #3 faux 1m ago",
+            "● working running now #2 faux just now",
+            "○ idle (no message yet) #5 faux just now",
+            "○ idle old done #1 faux 15m ago",
+        ] {
+            assert!(
+                rows.iter().any(|row| row.contains(expected)),
+                "{expected}\n{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_columns_line_up_under_each_other() {
+        // Arrange
+        let picker = mixed();
+
+        // Act
+        let shown = screen(110, 16, |frame| picker.render(frame, frame.area()));
+
+        // Assert
+        let columns: Vec<usize> = shown
+            .lines()
+            .filter_map(|row| row.find("faux").map(|at| row[..at].width()))
+            .collect();
+        assert!(columns.len() > 1, "{shown}");
+        assert!(columns.windows(2).all(|pair| pair[0] == pair[1]), "{shown}");
     }
 
     #[test]
@@ -612,7 +659,10 @@ mod tests {
 
         // Assert
         assert_eq!(behind.symbol(), "t");
-        assert!(!behind.modifier.contains(Modifier::BOLD), "{behind:?}");
+        assert!(
+            !behind.modifier.contains(ratatui::style::Modifier::BOLD),
+            "{behind:?}"
+        );
     }
 
     #[test]

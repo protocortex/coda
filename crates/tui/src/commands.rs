@@ -16,7 +16,8 @@ use crate::permission::sanitize;
 const SLASH: char = '/';
 const PLAN_SAVE: &str = "save";
 /// The commands the UI itself runs. They win over a command file of the same name.
-const COMMANDS: [&str; 15] = [
+const COMMANDS: [&str; 16] = [
+    "theme",
     "sessions",
     "diff",
     "limits",
@@ -40,7 +41,7 @@ fn built_in_help() -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "Built-in commands: /sessions or Ctrl+K, /new, /resume <id>, /model <alias>, /backend [name], /plan [save <path>], /abilities [name], /ability <name> <task> ({abilities}), /implement, /diff, /review [target], /limits, /resume-at-reset [on|off], /help, /quit"
+        "Built-in commands: /sessions or Ctrl+K, /new, /resume <id>, /model <alias>, /backend [name], /plan [save <path>], /abilities [name], /ability <name> <task> ({abilities}), /implement, /diff, /review [target], /limits, /theme [name], /resume-at-reset [on|off], /help, /quit"
     )
 }
 
@@ -69,8 +70,10 @@ pub enum Command {
     Implement,
     /// Show what the last turn changed.
     Diff,
-    /// Show the plan limits the provider last reported.
+    /// Show the tokens used and the plan limits the provider last reported.
     Limits,
+    /// Show the next color theme, or the named one.
+    Theme(Option<String>),
     /// Turn on or off continuing the session when the plan window that stopped it resets.
     ResumeAtReset(bool),
     /// Ask the reviewer agent to review a change; the text is what to review, or empty.
@@ -195,6 +198,7 @@ pub fn parse(line: &str) -> Result<Option<Command>, CommandError> {
         }
         "diff" => Command::Diff,
         "limits" => Command::Limits,
+        "theme" => Command::Theme(words.next().map(str::to_owned)),
         "resume-at-reset" => match words.next() {
             None | Some("on") => Command::ResumeAtReset(true),
             Some("off") => Command::ResumeAtReset(false),
@@ -217,6 +221,7 @@ pub fn parse(line: &str) -> Result<Option<Command>, CommandError> {
             | Command::Implement
             | Command::Diff
             | Command::Limits
+            | Command::Theme(_)
             | Command::ResumeAtReset(_),
             Some(_),
         ) => Err(CommandError::ExtraArguments(word.to_owned())),

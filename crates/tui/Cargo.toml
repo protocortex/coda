@@ -8,7 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-aekit = { version = "=0.2.0", git = "https://github.com/AmplifiedEngineer/aekit", rev = "d46b4f207e0e24b2a1fb1e0d4de25b2d8f0de635", features = ["markdown"] }
+aekit = { version = "=0.3.0", git = "https://github.com/AmplifiedEngineer/aekit", rev = "3b8c61362683ac719f4d11f9948818d615e1ea07", features = ["markdown"] }
 base64 = "=0.23.1"
 coda-abilities = { path = "../abilities" }
 coda-agents = { path = "../agents" }

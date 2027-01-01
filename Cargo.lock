@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "aekit"
-version = "0.2.0"
-source = "git+https://github.com/AmplifiedEngineer/aekit?rev=d46b4f207e0e24b2a1fb1e0d4de25b2d8f0de635#d46b4f207e0e24b2a1fb1e0d4de25b2d8f0de635"
+version = "0.3.0"
+source = "git+https://github.com/AmplifiedEngineer/aekit?rev=3b8c61362683ac719f4d11f9948818d615e1ea07#3b8c61362683ac719f4d11f9948818d615e1ea07"
 dependencies = [
  "pulldown-cmark",
  "ratatui",

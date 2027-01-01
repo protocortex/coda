@@ -8,6 +8,7 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Added
 
+- `/theme` changes the colors of the terminal UI while it runs, and `theme` under `[tui]` sets the ones it starts with. There is a new `contrast` theme.
 - The mouse works in the terminal UI. The wheel scrolls the transcript, and a drag, double-click or triple-click selects text and copies it. Wrapped lines are copied as one line. Set `mouse = false` under `[tui]` to turn it off.
 - A button counts the messages that arrived while you read older ones, and leads back to the newest. Ctrl+Home and Ctrl+End go to the ends of the transcript.
 - Claude Code skills, agents and commands load in Coda without conversion. Copy them into the matching folder and run `coda agents lint`, which prints a note for anything Coda leaves out. See `docs/agents.md`.
@@ -133,7 +134,7 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Changed
 
-- The terminal UI has a new look. Messages are set apart by a blank row and a mark, your messages are shaded, and replies hang under their mark. The prompt sits between two rules that name the folder. A running turn shows what it does above the prompt, a finished one says how long it took and which model did the work, and the status line draws how full the context is as a bar. Copied text leaves the marks out. The screen behind the sessions and permission windows fades.
+- The terminal UI looks like AE Top, its sister tool. A title row has the AE badge and the state of the session: the folder, its git branch, the model, how full its context is, and the plan limits with the use each is heading for at its reset. Messages stand under `You` and the name of the agent, and each tool call gets a row, such as `Bash  cargo test`. A long group of calls is cut, and Ctrl+O lists it in full. The prompt sits in a panel, over one row of keys. The screen behind the sessions and permission windows fades, and the sessions window lines its columns up. On a Mac, shortcuts read `⌃K`; elsewhere they read `Ctrl+K`. `/limits` also shows the tokens used.
 - Page Up and Page Down move the transcript by half a screen. They moved it by five rows before.
 - **Breaking:** agent, skill and command files use a YAML header between `---` lines. Files with a `+++` TOML header are refused with a message that says how to change them, and `argument_hint` is now `argument-hint`.
 - Project definitions need `coda agents trust` once more after this update, because the trust digest now covers the name of each definition.

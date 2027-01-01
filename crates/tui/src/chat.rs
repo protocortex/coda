@@ -7,11 +7,12 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::shortcuts::ctrl;
 use crate::theme::{self, PALETTE};
 use aekit::highlight::Kind;
 use aekit::theme::Ink;
-use aekit::tui::{PaletteExt, markdown};
-use coda_protocol::events::{AccountBilling, Event};
+use aekit::tui::markdown;
+use coda_protocol::events::{AccountBilling, Event, ToolCallStatus};
 use coda_protocol::types::TurnId;
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -22,17 +23,17 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::errors::{ErrorText, provider_error, summarize, usage_limit_text};
+use crate::permission::sanitize_line;
 use crate::selection::{self, Point, Selection};
-use crate::work::Fold;
 
 type Rows = Arc<[Line<'static>]>;
 
-const USER_MARK: &str = "❯";
-const REPLY_MARK: &str = "●";
+/// The name over the messages of the user, and over the agent's until its backend is known.
+const YOU: &str = "You";
+const AGENT: &str = "Coda";
 const NOTICE_MARK: &str = "·";
 const WARNING_MARK: &str = "!";
 const ERROR_MARK: &str = "✗";
-const FOLD_MARK: &str = "✻";
 /// A mark and the space after it.
 const GUTTER: usize = 2;
 const MIN_GUTTER_PANE: usize = 24;
@@ -44,8 +45,13 @@ const MAX_ENTRIES: usize = 1000;
 /// Text bytes kept across all entries; the newest entry always stays.
 const MAX_BYTES: usize = 1024 * 1024;
 const TAB_WIDTH: usize = 4;
-const EXPAND_HINT: &str = "(ctrl+o to expand)";
-const EXPAND_ERROR_HINT: &str = "(ctrl+e to expand)";
+/// The most calls a group lists before the rest are counted.
+const MAX_LISTED_CALLS: usize = 5;
+/// The blank cells between the name of a tool and what it works on.
+const CALL_GAP: &str = "  ";
+const FAILED: &str = " (failed)";
+const EXPAND_HINT: &str = ctrl!("(", "O", " to expand)");
+const EXPAND_ERROR_HINT: &str = ctrl!("(", "E", " to expand)");
 /// The clicks in one place that select a word and a line, and how close
 /// together in time they are.
 const WORD_CLICKS: u8 = 2;
@@ -56,7 +62,7 @@ const UNWRAPPED_COLUMNS: usize = 4096;
 /// The longest entry whose rows are joined again when copied: drawing it
 /// unwrapped costs up to `UNWRAPPED_COLUMNS` for each of its rows.
 const MAX_JOINED_ROWS: usize = 2000;
-const JUMP_KEY: &str = "(ctrl+end)";
+const JUMP_KEY: &str = ctrl!("End");
 /// The shortest transcript the jump button may cover a row of.
 const JUMP_MIN_ROWS: u16 = 3;
 const DETAIL_INDENT: &str = "  ";
@@ -77,12 +83,32 @@ enum Entry {
         full: Option<String>,
         expanded: bool,
     },
-    /// A settled turn's work as one line, with a line per call behind it.
-    Fold {
-        line: String,
-        details: Vec<String>,
+    /// How a turn ended and how long it took.
+    Settled(String),
+    /// Tool calls that came one after the other.
+    Work {
+        calls: Vec<Call>,
         expanded: bool,
     },
+}
+
+/// A tool call of the turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Call {
+    id: String,
+    tool: String,
+    target: String,
+    status: ToolCallStatus,
+}
+
+impl Call {
+    fn failed_note(&self) -> &'static str {
+        if self.status == ToolCallStatus::Failed {
+            FAILED
+        } else {
+            ""
+        }
+    }
 }
 
 impl Entry {
@@ -91,11 +117,13 @@ impl Entry {
             Self::User(text)
             | Self::Notice(text)
             | Self::Warning(text)
+            | Self::Settled(text)
             | Self::Assistant { text, .. } => text.len(),
             Self::Error { line, full, .. } => line.len() + full.as_ref().map_or(0, String::len),
-            Self::Fold { line, details, .. } => {
-                line.len() + details.iter().map(String::len).sum::<usize>()
-            }
+            Self::Work { calls, .. } => calls
+                .iter()
+                .map(|call| call.id.len() + call.tool.len() + call.target.len())
+                .sum(),
         }
     }
 
@@ -103,18 +131,18 @@ impl Entry {
     fn look(&self) -> (&'static str, Ink, Ink) {
         let p = &*PALETTE;
         match self {
-            Self::User(_) => (USER_MARK, p.hi, p.title),
-            Self::Assistant { .. } => (REPLY_MARK, p.hi, p.fg),
+            Self::User(_) => ("", p.hi, p.fg),
+            Self::Assistant { .. } => ("", p.live, p.fg),
             Self::Notice(_) => (NOTICE_MARK, p.inactive, p.inactive),
             Self::Warning(_) => (WARNING_MARK, p.warn, p.warn),
             Self::Error { .. } => (ERROR_MARK, p.error, p.error),
-            Self::Fold { .. } => (FOLD_MARK, p.hi, p.inactive),
+            Self::Settled(_) | Self::Work { .. } => ("", p.inactive, p.inactive),
         }
     }
 
     /// A small line about the session, which needs no room around it.
     fn is_aside(&self) -> bool {
-        matches!(self, Self::Notice(_) | Self::Fold { .. })
+        matches!(self, Self::Notice(_))
     }
 
     /// The rows of the entry, with its mark in a gutter of `gutter` columns.
@@ -132,7 +160,7 @@ impl Entry {
         let mut rows = reply.unwrap_or_else(|| {
             let text = match self {
                 Self::Assistant { text, .. } => text.clone(),
-                _ if gutter == 0 => format!("{mark} {}", self.display()),
+                _ if gutter == 0 && !mark.is_empty() => format!("{mark} {}", self.display()),
                 _ => self.display(),
             };
             wrap_rows(&text, inner)
@@ -140,6 +168,9 @@ impl Entry {
                 .map(|row| Line::from(Span::styled(row, theme::ink(text_ink))))
                 .collect()
         });
+        if let Self::Work { .. } = self {
+            mark_failures(&mut rows);
+        }
         if gutter > 0 {
             for (at, row) in rows.iter_mut().enumerate() {
                 let lead = if at == 0 { mark } else { "" };
@@ -147,18 +178,15 @@ impl Entry {
                 row.spans.insert(0, lead);
             }
         }
-        if matches!(self, Self::User(_)) {
-            let shade = PALETTE.color(PALETTE.surface);
-            for row in &mut rows {
-                row.style = row.style.bg(shade);
-            }
-        }
         rows
     }
 
     fn display(&self) -> String {
         match self {
-            Self::User(text) | Self::Notice(text) | Self::Assistant { text, .. } => text.clone(),
+            Self::User(text)
+            | Self::Notice(text)
+            | Self::Settled(text)
+            | Self::Assistant { text, .. } => text.clone(),
             Self::Warning(text) => format!("{WARNING_PREFIX}{text}"),
             Self::Error {
                 line,
@@ -169,15 +197,55 @@ impl Entry {
                 (Some(_), false) => format!("{line} {EXPAND_ERROR_HINT}"),
                 (Some(full), true) => with_details(line, full.lines()),
             },
-            Self::Fold {
-                line,
-                details,
-                expanded,
-            } => match (*expanded, details.is_empty()) {
-                (_, true) => line.clone(),
-                (false, false) => format!("{line} {EXPAND_HINT}"),
-                (true, false) => with_details(line, details.iter().map(String::as_str)),
-            },
+            Self::Work { calls, expanded } => work_text(calls, *expanded),
+        }
+    }
+}
+
+/// The calls of a group as text, a line for each, with the targets lined up.
+fn work_text(calls: &[Call], expanded: bool) -> String {
+    let listed = if expanded {
+        calls.len()
+    } else {
+        calls.len().min(MAX_LISTED_CALLS)
+    };
+    let shown = &calls[..listed];
+    let widest = shown
+        .iter()
+        .map(|call| call.tool.width())
+        .max()
+        .unwrap_or(0);
+    let mut lines: Vec<String> = shown
+        .iter()
+        .map(|call| {
+            let pad = " ".repeat(widest - call.tool.width());
+            let note = call.failed_note();
+            format!("{}{pad}{CALL_GAP}{}{note}", call.tool, call.target)
+        })
+        .collect();
+    if calls.len() > listed {
+        lines.push(format!("+{} more {EXPAND_HINT}", calls.len() - listed));
+    }
+    lines.join("\n")
+}
+
+/// Backends spell one tool in different cases, so its name starts with a capital here.
+fn capitalized(name: &str) -> String {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map_or_default(|first| first.to_uppercase().chain(chars).collect())
+}
+
+/// Draws the note of a failed call in the color of an error.
+fn mark_failures(rows: &mut [Line<'static>]) {
+    for row in rows {
+        let text = row_text(row);
+        if let Some(call) = text.strip_suffix(FAILED) {
+            *row = Line::from(vec![
+                Span::styled(call.to_owned(), theme::quiet()),
+                Span::styled(FAILED, theme::ink(PALETTE.error)),
+            ]);
         }
     }
 }
@@ -226,20 +294,46 @@ fn row_text(row: &Line) -> String {
     row.spans.iter().map(|span| span.content.as_ref()).collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Speaker {
+    User,
+    /// The agent, by the name it goes by.
+    Agent(String),
+}
+
+impl Speaker {
+    fn line(&self, gutter: usize) -> Line<'static> {
+        let (name, ink) = match self {
+            Self::User => (YOU, PALETTE.hi),
+            Self::Agent(name) => (name.as_str(), PALETTE.live),
+        };
+        Line::from(vec![
+            Span::raw(" ".repeat(gutter)),
+            Span::styled(
+                name.to_owned(),
+                theme::ink(ink).add_modifier(Modifier::BOLD),
+            ),
+        ])
+    }
+}
+
 /// An entry with its rows wrapped for one width, kept until either changes.
 #[derive(Debug)]
 struct Slot {
     entry: Entry,
     /// A blank row sets the entry apart from the one before it.
     gap: bool,
+    /// Who speaks from this entry on, when that was someone else before it.
+    speaker: Option<Speaker>,
     wrapped: RefCell<Option<(usize, Rows)>>,
 }
 
 impl Slot {
-    fn new(entry: Entry, gap: bool) -> Self {
+    fn new(entry: Entry, gap: bool, speaker: Option<Speaker>) -> Self {
         Self {
             entry,
             gap,
+            speaker,
             wrapped: RefCell::new(None),
         }
     }
@@ -259,7 +353,13 @@ impl Slot {
 
     fn render_rows(&self, width: usize, gutter: usize) -> Vec<Line<'static>> {
         let gap = (self.gap && width > 0).then(Line::default);
+        let name = self
+            .speaker
+            .as_ref()
+            .filter(|_| width > 0)
+            .map(|speaker| speaker.line(gutter));
         gap.into_iter()
+            .chain(name)
             .chain(self.entry.render_rows(width, gutter))
             .collect()
     }
@@ -294,6 +394,8 @@ struct Clicks {
 pub struct Chat {
     /// What the transcript opens with until its oldest messages are dropped.
     header: Rows,
+    /// The name of the agent, once its backend is known.
+    agent: Option<String>,
     entries: VecDeque<Slot>,
     /// Text bytes held by `entries`.
     bytes: usize,
@@ -367,24 +469,25 @@ impl Chat {
         }
     }
 
-    /// Adds a settled turn's work, folded into one line.
-    pub fn push_fold(&mut self, fold: Fold) {
-        self.push(Entry::Fold {
-            line: fold.line,
-            details: fold.details,
-            expanded: false,
-        });
+    /// Draws every message again, for other colors.
+    pub fn restyle(&mut self) {
+        for slot in &mut self.entries {
+            *slot.wrapped.get_mut() = None;
+        }
     }
 
-    /// Expands the newest fold, or folds it again.
-    pub fn toggle_fold(&mut self) {
-        let newest = self
-            .entries
-            .iter_mut()
-            .rev()
-            .find(|slot| matches!(slot.entry, Entry::Fold { .. }));
+    /// Adds the line that says how a turn ended.
+    pub fn push_settled(&mut self, line: String) {
+        self.push(Entry::Settled(line));
+    }
+
+    /// Lists every call of the newest group too long to show whole, or cuts it again.
+    pub fn toggle_work(&mut self) {
+        let newest = self.entries.iter_mut().rev().find(|slot| {
+            matches!(&slot.entry, Entry::Work { calls, .. } if calls.len() > MAX_LISTED_CALLS)
+        });
         if let Some(Slot {
-            entry: Entry::Fold { expanded, .. },
+            entry: Entry::Work { expanded, .. },
             wrapped,
             ..
         }) = newest
@@ -393,6 +496,38 @@ impl Chat {
             *wrapped.get_mut() = None;
             self.clear_selection();
         }
+    }
+
+    /// Shows a call that started, or how one ended.
+    fn apply_call(&mut self, call: Call) {
+        let known = self.entries.iter_mut().rev().find_map(|slot| {
+            let Entry::Work { calls, .. } = &mut slot.entry else {
+                return None;
+            };
+            let known = calls.iter_mut().find(|known| known.id == call.id)?;
+            Some((known, slot.wrapped.get_mut()))
+        });
+        if let Some((known, wrapped)) = known {
+            known.status = call.status;
+            *wrapped = None;
+            return;
+        }
+        if let Some(Slot {
+            entry: Entry::Work { calls, .. },
+            wrapped,
+            ..
+        }) = self.entries.back_mut()
+        {
+            self.bytes += call.id.len() + call.tool.len() + call.target.len();
+            calls.push(call);
+            *wrapped.get_mut() = None;
+            self.trim();
+            return;
+        }
+        self.push(Entry::Work {
+            calls: vec![call],
+            expanded: false,
+        });
     }
 
     /// Forgets everything shown, for a different session.
@@ -466,6 +601,18 @@ impl Chat {
                 billing: AccountBilling::ApiKey,
                 ..
             } => self.push(Entry::Warning(API_BILLING_WARNING.to_owned())),
+            Event::ToolCall {
+                id,
+                name,
+                summary,
+                status,
+                ..
+            } => self.apply_call(Call {
+                id: id.clone(),
+                tool: capitalized(&sanitize_line(name)),
+                target: sanitize_line(summary.as_ref().unwrap_or(name)),
+                status: *status,
+            }),
             Event::TurnInterrupted { .. } => {
                 self.push(Entry::Notice("turn interrupted".to_owned()));
             }
@@ -479,9 +626,37 @@ impl Chat {
             .entries
             .back()
             .is_some_and(|last| !(last.entry.is_aside() && entry.is_aside()));
-        self.entries.push_back(Slot::new(entry, gap));
+        let speaker = self.new_speaker(&entry);
+        self.entries.push_back(Slot::new(entry, gap, speaker));
         self.added += 1;
         self.trim();
+    }
+
+    /// Who `entry` is from, when the message before it is from someone else. A
+    /// message of the user is always named.
+    fn new_speaker(&self, entry: &Entry) -> Option<Speaker> {
+        match entry {
+            Entry::User(_) => return Some(Speaker::User),
+            Entry::Assistant { .. } | Entry::Work { .. } => {}
+            _ => return None,
+        }
+        let goes_on = self
+            .entries
+            .iter()
+            .rev()
+            .find_map(|slot| match slot.entry {
+                Entry::Assistant { .. } | Entry::Work { .. } => Some(true),
+                Entry::User(_) | Entry::Settled(_) => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false);
+        let name = || self.agent.clone().unwrap_or_else(|| AGENT.to_owned());
+        (!goes_on).then(|| Speaker::Agent(name()))
+    }
+
+    /// Names the agent of the messages that come from now on.
+    pub fn set_agent(&mut self, name: &str) {
+        self.agent = Some(name.to_owned());
     }
 
     fn trim(&mut self) {
@@ -715,9 +890,9 @@ impl Chat {
     /// Draws the button that leads back to the newest rows.
     fn render_jump(&self, frame: &mut Frame, area: Rect) {
         let label = match self.added - self.seen.get() {
-            0 => format!(" Jump to latest {JUMP_KEY} "),
-            1 => format!(" 1 new message {JUMP_KEY} "),
-            count => format!(" {count} new messages {JUMP_KEY} "),
+            0 => format!(" Jump to latest  {JUMP_KEY} "),
+            1 => format!(" 1 new message  {JUMP_KEY} "),
+            count => format!(" {count} new messages  {JUMP_KEY} "),
         };
         let width = u16::try_from(label.width()).unwrap_or(u16::MAX);
         if area.height < JUMP_MIN_ROWS || area.width < width {
@@ -872,7 +1047,6 @@ mod tests {
     use coda_protocol::types::{SessionId, TurnId};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use ratatui::style::Color;
 
     use super::*;
     use crate::test_support::screen;
@@ -925,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn user_text_is_marked_and_shown_before_the_reply() {
+    fn user_text_is_shown_before_the_reply() {
         // Arrange
         let mut chat = Chat::new();
 
@@ -935,7 +1109,7 @@ mod tests {
 
         // Assert
         let shown = draw(&chat, WIDTH, HEIGHT);
-        let user = shown.find("❯ hi").expect(&shown);
+        let user = shown.find("hi").expect(&shown);
         let reply = shown.find("reply").expect(&shown);
         assert!(user < reply, "{shown}");
     }
@@ -1008,7 +1182,7 @@ mod tests {
             shown.contains("backend crashed (exit 1): API Error: 400 max_tokens is too large"),
             "{shown}"
         );
-        assert!(shown.contains("(ctrl+e to expand)"), "{shown}");
+        assert!(shown.contains(ctrl!("(", "E", " to expand)")), "{shown}");
         assert!(!shown.contains("invalid_request"), "{shown}");
         assert!(!shown.contains("banner"), "{shown}");
     }
@@ -1028,7 +1202,7 @@ mod tests {
         // Assert
         assert!(open.contains("banner"), "{open}");
         assert!(open.contains(r#""type":"error""#), "{open}");
-        assert!(!open.contains("(ctrl+e to expand)"), "{open}");
+        assert!(!open.contains(ctrl!("(", "E", " to expand)")), "{open}");
         assert!(!closed.contains("banner"), "{closed}");
     }
 
@@ -1047,7 +1221,7 @@ mod tests {
             shown.contains("backend crashed (exit 1): no repo"),
             "{shown}"
         );
-        assert!(!shown.contains("ctrl+e"), "{shown}");
+        assert!(!shown.contains(ctrl!("", "E", "")), "{shown}");
     }
 
     #[test]
@@ -1157,71 +1331,121 @@ mod tests {
         assert_eq!(draw(&chat, WIDTH, HEIGHT).trim(), "");
     }
 
-    fn fold() -> Fold {
-        Fold {
-            line: "Worked for 3s: ran 2 commands".to_owned(),
-            details: vec!["Bash: ls".to_owned(), "Bash: pwd (failed)".to_owned()],
+    fn call(id: &str, tool: &str, summary: &str, status: ToolCallStatus) -> Event {
+        Event::ToolCall {
+            session_id: SessionId::new("s-1"),
+            turn_id: TurnId::new("t-1"),
+            id: id.to_owned(),
+            name: tool.to_owned(),
+            summary: Some(summary.to_owned()),
+            status,
         }
     }
 
+    fn shown_rows(chat: &Chat) -> Vec<String> {
+        draw(chat, 60, 20)
+            .lines()
+            .map(|row| row.trim_end().to_owned())
+            .filter(|row| !row.is_empty())
+            .collect()
+    }
+
     #[test]
-    fn a_fold_shows_its_line_and_the_key_to_expand_it() {
+    fn calls_in_a_row_line_up_under_the_name_of_the_agent() {
         // Arrange
         let mut chat = Chat::new();
+        chat.set_agent("Claude");
 
         // Act
-        chat.push_fold(fold());
+        chat.apply(&call("1", "Bash", "cargo test", ToolCallStatus::Started));
+        chat.apply(&call("2", "Grep", "TODO", ToolCallStatus::Succeeded));
+        chat.apply(&call("3", "Read", "a.rs", ToolCallStatus::Failed));
+        chat.apply(&call("4", "WebFetch", "docs", ToolCallStatus::Succeeded));
 
         // Assert
-        let shown = draw(&chat, 60, HEIGHT);
-        assert!(
-            shown.contains("Worked for 3s: ran 2 commands (ctrl+o to expand)"),
-            "{shown}"
+        assert_eq!(
+            shown_rows(&chat),
+            [
+                "  Claude",
+                "  Bash      cargo test",
+                "  Grep      TODO",
+                "  Read      a.rs (failed)",
+                "  WebFetch  docs",
+            ]
         );
-        assert!(!shown.contains("Bash: ls"), "{shown}");
     }
 
     #[test]
-    fn expanding_the_newest_fold_lists_its_calls_and_collapsing_hides_them() {
+    fn a_call_that_ends_keeps_its_row() {
         // Arrange
         let mut chat = Chat::new();
-        chat.push_fold(fold());
+        chat.apply(&call("1", "Bash", "ls", ToolCallStatus::Started));
 
         // Act
-        chat.toggle_fold();
-        let open = draw(&chat, 60, HEIGHT);
-        chat.toggle_fold();
-        let closed = draw(&chat, 60, HEIGHT);
+        chat.apply(&call("1", "Bash", "ls", ToolCallStatus::Succeeded));
 
         // Assert
-        assert!(open.contains("  Bash: ls"), "{open}");
-        assert!(open.contains("  Bash: pwd (failed)"), "{open}");
-        assert!(!open.contains("ctrl+o"), "{open}");
-        assert!(!closed.contains("Bash: ls"), "{closed}");
+        assert_eq!(shown_rows(&chat), ["  Coda", "  Bash  ls"]);
     }
 
     #[test]
-    fn toggling_with_no_fold_does_nothing() {
+    fn each_speaker_is_named_once_until_the_other_one_speaks() {
+        // Arrange
+        let mut chat = Chat::new();
+
+        // Act
+        chat.push_user("hi");
+        chat.apply(&delta("t-1", "Hello."));
+        chat.apply(&call("1", "read", "a.rs", ToolCallStatus::Succeeded));
+        chat.apply(&delta("t-1", "Done."));
+        chat.push_user("thanks");
+
+        // Assert
+        assert_eq!(
+            shown_rows(&chat),
+            [
+                "  You",
+                "  hi",
+                "  Coda",
+                "  Hello.",
+                "  Read  a.rs",
+                "  Done.",
+                "  You",
+                "  thanks",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_group_counts_the_rest_until_it_is_expanded() {
+        // Arrange
+        let mut chat = Chat::new();
+        for n in 0..8 {
+            let file = format!("{n}.rs");
+            chat.apply(&call(&file, "Read", &file, ToolCallStatus::Succeeded));
+        }
+
+        // Act
+        let cut = shown_rows(&chat);
+        chat.toggle_work();
+        let whole = shown_rows(&chat);
+
+        // Assert
+        assert!(cut.last().unwrap().contains("+3 more"), "{cut:?}");
+        assert_eq!(whole.last().unwrap(), "  Read  7.rs");
+    }
+
+    #[test]
+    fn expanding_with_no_long_group_does_nothing() {
+        // Arrange
         let mut chat = Chat::new();
         chat.push_user("hi");
 
-        chat.toggle_fold();
+        // Act
+        chat.toggle_work();
 
-        assert!(draw(&chat, 20, HEIGHT).contains("❯ hi"));
-    }
-
-    #[test]
-    fn a_fold_with_no_calls_has_nothing_to_expand() {
-        let mut chat = Chat::new();
-        chat.push_fold(Fold {
-            line: "Worked".to_owned(),
-            details: Vec::new(),
-        });
-
-        let shown = draw(&chat, 60, HEIGHT);
-
-        assert!(shown.contains("Worked"), "{shown}");
-        assert!(!shown.contains("ctrl+o"), "{shown}");
+        // Assert
+        assert_eq!(shown_rows(&chat), ["  You", "  hi"]);
     }
 
     #[test]
@@ -1253,8 +1477,8 @@ mod tests {
         let bottom = draw(&chat, 10, 2);
 
         // Assert
-        assert_eq!(one_up, "one       \ntwo       ");
-        assert_eq!(top, "one       \ntwo       ");
+        assert_eq!(one_up, "Coda      \none       ");
+        assert_eq!(top, "Coda      \none       ");
         assert_eq!(bottom, "two       \nthree     ");
     }
 
@@ -1464,7 +1688,7 @@ mod tests {
 
         // Assert
         let shown = draw(&chat, 40, HEIGHT);
-        assert!(shown.contains("❯ **literal**"));
+        assert!(shown.contains("**literal**"));
         assert!(shown.contains("hello") && !shown.contains("**hello**"));
     }
 
@@ -1481,13 +1705,13 @@ mod tests {
         // Arrange
         let mut chat = Chat::new();
         chat.apply(&delta("t-1", "alpha beta gamma delta"));
-        let _ = draw(&chat, 12, 4);
+        let _ = draw(&chat, 12, 5);
 
         // Act
-        let word = pressed(&mut chat, 7, 0, 2);
+        let word = pressed(&mut chat, 7, 1, 2);
         chat.clear_selection();
         chat.clicks = None;
-        let line = pressed(&mut chat, 7, 0, 3);
+        let line = pressed(&mut chat, 7, 1, 3);
 
         // Assert
         assert_eq!(word.as_deref(), Some("beta"));
@@ -1500,15 +1724,15 @@ mod tests {
         let mut chat = Chat::new();
         chat.push_user("hi");
         chat.apply(&delta("t-1", "alpha beta gamma"));
-        let _ = draw(&chat, 12, 4);
+        let _ = draw(&chat, 12, 7);
 
         // Act
-        chat.press(Position::new(2, 0), Instant::now());
-        chat.drag(Position::new(4, 3));
+        chat.press(Position::new(0, 1), Instant::now());
+        chat.drag(Position::new(4, 6));
         let text = chat.release();
 
         // Assert
-        assert_eq!(text.as_deref(), Some("hi\n\nalpha beta gamma"));
+        assert_eq!(text.as_deref(), Some("hi\n\nCoda\nalpha beta gamma"));
     }
 
     #[test]
@@ -1626,13 +1850,15 @@ mod tests {
 
         // Assert
         assert_eq!(
-            rows_of(&chat, 40, 6),
-            ["❯ hi", "", "● hello", "", "· one", "· two"]
+            rows_of(&chat, 40, 8),
+            [
+                "  You", "  hi", "", "  Coda", "  hello", "", "· one", "· two"
+            ]
         );
     }
 
     #[test]
-    fn a_wrapped_reply_hangs_under_its_mark() {
+    fn a_wrapped_reply_lines_up_under_the_name() {
         // Arrange
         let mut chat = Chat::new();
 
@@ -1641,29 +1867,9 @@ mod tests {
 
         // Assert
         assert_eq!(
-            rows_of(&chat, 30, 2),
-            ["● alpha beta gamma delta", "  epsilon zeta"]
+            rows_of(&chat, 30, 3),
+            ["  Coda", "  alpha beta gamma delta", "  epsilon zeta"]
         );
-    }
-
-    #[test]
-    fn a_user_message_is_shaded_across_the_pane_and_a_reply_is_not() {
-        // Arrange
-        let mut chat = Chat::new();
-        chat.push_user("hi");
-        chat.apply(&delta("t-1", "hello"));
-        let mut terminal = Terminal::new(TestBackend::new(40, 3)).unwrap();
-
-        // Act
-        terminal
-            .draw(|frame| chat.render(frame, frame.area()))
-            .unwrap();
-
-        // Assert
-        let shade = PALETTE.color(PALETTE.surface);
-        let buffer = terminal.backend().buffer();
-        assert!((0..40).all(|x| buffer[(x, 0)].bg == shade));
-        assert!((0..40).all(|x| buffer[(x, 2)].bg != shade || shade == Color::Reset));
     }
 
     #[test]
@@ -1672,17 +1878,17 @@ mod tests {
         let mut chat = Chat::new();
         chat.push_user("hi");
         chat.apply(&delta("t-1", "alpha beta gamma delta epsilon zeta"));
-        let _ = draw(&chat, 30, 4);
+        let _ = draw(&chat, 30, 6);
 
         // Act
-        chat.press(Position::new(0, 0), Instant::now());
-        chat.drag(Position::new(29, 3));
+        chat.press(Position::new(0, 1), Instant::now());
+        chat.drag(Position::new(29, 5));
         let copied = chat.release();
 
         // Assert
         assert_eq!(
             copied.as_deref(),
-            Some("hi\n\nalpha beta gamma delta epsilon zeta")
+            Some("hi\n\nCoda\nalpha beta gamma delta epsilon zeta")
         );
     }
 
