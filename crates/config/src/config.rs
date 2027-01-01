@@ -1916,6 +1916,17 @@ bots = true
     }
 
     #[test]
+    fn mouse_reports_are_on_until_the_file_turns_them_off() {
+        // Act
+        let default = Config::from_toml_str("").unwrap().config.tui;
+        let read = Config::from_toml_str("[tui]\nmouse = false\n").unwrap();
+
+        // Assert
+        assert!(default.mouse);
+        assert!(!read.config.tui.mouse);
+    }
+
+    #[test]
     fn the_fetch_tool_is_off_until_a_host_is_listed() {
         // Act
         let fetch = Config::from_toml_str("").unwrap().config.fetch;

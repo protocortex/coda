@@ -5,21 +5,22 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::theme::PALETTE;
 use aekit::tui::{PaletteExt, markdown};
 use coda_protocol::events::{AccountBilling, Event};
 use coda_protocol::types::TurnId;
 use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::errors::{ErrorText, provider_error, summarize, usage_limit_text};
+use crate::selection::{self, Point, Selection};
 use crate::work::Fold;
 
 type Rows = Arc<[Line<'static>]>;
@@ -36,6 +37,19 @@ const MAX_BYTES: usize = 1024 * 1024;
 const TAB_WIDTH: usize = 4;
 const EXPAND_HINT: &str = "(ctrl+o to expand)";
 const EXPAND_ERROR_HINT: &str = "(ctrl+e to expand)";
+/// The clicks in one place that select a word and a line, and how close
+/// together in time they are.
+const WORD_CLICKS: u8 = 2;
+const LINE_CLICKS: u8 = 3;
+const MULTI_CLICK_WINDOW: Duration = Duration::from_millis(500);
+/// A width no ordinary line reaches, to see a text without wrapping.
+const UNWRAPPED_COLUMNS: usize = 4096;
+/// The longest entry whose rows are joined again when copied: drawing it
+/// unwrapped costs up to `UNWRAPPED_COLUMNS` for each of its rows.
+const MAX_JOINED_ROWS: usize = 2000;
+const JUMP_KEY: &str = "(ctrl+end)";
+/// The shortest transcript the jump button may cover a row of.
+const JUMP_MIN_ROWS: u16 = 3;
 const DETAIL_INDENT: &str = "  ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +171,11 @@ fn reply_lines(text: &str, width: usize) -> Option<Vec<Line<'static>>> {
         .collect()
 }
 
+/// The text of a drawn row, without its styles.
+fn row_text(row: &Line) -> String {
+    row.spans.iter().map(|span| span.content.as_ref()).collect()
+}
+
 /// An entry with its rows wrapped for one width, kept until either changes.
 #[derive(Debug)]
 struct Slot {
@@ -184,6 +203,28 @@ impl Slot {
             }
         }
     }
+
+    /// How each of `rows` joins the one before it; see [`selection::joins`].
+    fn joins(&self, rows: &[String]) -> Vec<Option<String>> {
+        if rows.len() > MAX_JOINED_ROWS {
+            return vec![None; rows.len()];
+        }
+        let lines: Vec<_> = self
+            .entry
+            .render_rows(UNWRAPPED_COLUMNS)
+            .iter()
+            .map(row_text)
+            .collect();
+        selection::joins(rows, &lines)
+    }
+}
+
+/// Clicks on one place, close together in time.
+#[derive(Debug, Clone, Copy)]
+struct Clicks {
+    at: Point,
+    last: Instant,
+    count: u8,
 }
 
 #[derive(Debug, Default)]
@@ -197,6 +238,19 @@ pub struct Chat {
     /// The highest `top` of the last draw, which scrolling measures from.
     max_top: Cell<usize>,
     wraps: Cell<usize>,
+    /// Entries ever added, and how many of them the user saw the end of.
+    added: usize,
+    seen: Cell<usize>,
+    /// Where the last draw put the transcript, its first row, and the jump button.
+    view: Cell<Rect>,
+    first_row: Cell<usize>,
+    jump: Cell<Option<Rect>>,
+    selection: Option<Selection>,
+    /// The width the selected rows were wrapped at; at another width they are gone.
+    selection_width: u16,
+    /// The left button is down after a press on the transcript.
+    dragging: bool,
+    clicks: Option<Clicks>,
 }
 
 impl Chat {
@@ -207,7 +261,7 @@ impl Chat {
 
     pub fn push_user(&mut self, text: impl Into<String>) {
         self.push(Entry::User(text.into()));
-        self.top.set(None);
+        self.follow();
     }
 
     /// Adds a notice. Text that holds a provider's JSON error is shortened to
@@ -218,7 +272,6 @@ impl Chat {
             Some(error) => self.push_error(error.short.clone(), &error),
             None => self.push(Entry::Notice(text)),
         }
-        self.top.set(None);
     }
 
     /// Adds an error as `line`, with all of `error` behind a key when it has more.
@@ -244,6 +297,7 @@ impl Chat {
         {
             *expanded = !*expanded;
             *wrapped.get_mut() = None;
+            self.clear_selection();
         }
     }
 
@@ -270,6 +324,7 @@ impl Chat {
         {
             *expanded = !*expanded;
             *wrapped.get_mut() = None;
+            self.clear_selection();
         }
     }
 
@@ -353,6 +408,7 @@ impl Chat {
     fn push(&mut self, entry: Entry) {
         self.bytes += entry.text_len();
         self.entries.push_back(Slot::new(entry));
+        self.added += 1;
         self.trim();
     }
 
@@ -361,9 +417,245 @@ impl Chat {
         {
             if let Some(oldest) = self.entries.pop_front() {
                 self.bytes -= oldest.entry.text_len();
+                self.drop_rows(&oldest);
                 self.dropped = true;
             }
         }
+    }
+
+    /// Keeps a scrolled view on its rows when `oldest` leaves the top.
+    fn drop_rows(&mut self, oldest: &Slot) {
+        self.clear_selection();
+        let gone = oldest
+            .wrapped
+            .borrow()
+            .as_ref()
+            .map_or(0, |(_, rows)| rows.len());
+        let marker = if self.dropped {
+            0
+        } else {
+            self.marker_rows().len()
+        };
+        if let Some(top) = self.top.get() {
+            self.top.set(Some((top + marker).saturating_sub(gone)));
+        }
+    }
+
+    fn marker_rows(&self) -> Vec<String> {
+        wrap_rows(DROPPED_MARKER, usize::from(self.view.get().width))
+    }
+
+    /// Entries ever added, which tells a caller whether it added one.
+    #[must_use]
+    pub fn added(&self) -> usize {
+        self.added
+    }
+
+    /// Shows the newest rows, and the ones that arrive later.
+    pub fn follow(&mut self) {
+        self.top.set(None);
+    }
+
+    /// Half the rows of the last draw, for a page key.
+    #[must_use]
+    pub fn half_page(&self) -> usize {
+        usize::from(self.view.get().height / 2).max(1)
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+        self.dragging = false;
+    }
+
+    /// A press of the left button. A second one in the same place selects the
+    /// word there and a third the line.
+    pub fn press(&mut self, at: Position, now: Instant) {
+        self.clear_selection();
+        if self.jump.get().is_some_and(|button| button.contains(at)) {
+            self.follow();
+            return;
+        }
+        if !self.view.get().contains(at) {
+            return;
+        }
+        let point = self.point(at);
+        let count = match self.clicks {
+            Some(clicks)
+                if clicks.at == point
+                    && clicks.count < LINE_CLICKS
+                    && now.duration_since(clicks.last) <= MULTI_CLICK_WINDOW =>
+            {
+                clicks.count + 1
+            }
+            _ => 1,
+        };
+        self.clicks = Some(Clicks {
+            at: point,
+            last: now,
+            count,
+        });
+        self.dragging = true;
+        self.selection_width = self.view.get().width;
+        self.selection = match count {
+            WORD_CLICKS => self.word_at(point),
+            LINE_CLICKS => self.line_at(point),
+            _ => None,
+        };
+        if self.top.get().is_none() {
+            self.top.set(Some(self.first_row.get()));
+        }
+    }
+
+    /// The mouse moved with the button down. Past an edge the view scrolls.
+    pub fn drag(&mut self, at: Position) {
+        if !self.dragging {
+            return;
+        }
+        let view = self.view.get();
+        if at.y < view.y {
+            self.scroll_up(1);
+        } else if at.y >= view.bottom() {
+            self.scroll_down(1);
+        }
+        let head = self.point(at);
+        let start = self.clicks.map_or(head, |clicks| clicks.at);
+        let anchor = self.selection.map_or(start, |selection| selection.anchor);
+        self.selection =
+            (self.selection.is_some() || head != start).then_some(Selection { anchor, head });
+    }
+
+    /// The button came up. Returns the selected text, if there is any.
+    pub fn release(&mut self) -> Option<String> {
+        if !std::mem::take(&mut self.dragging) {
+            return None;
+        }
+        if self.top.get() == Some(self.max_top.get()) {
+            self.follow();
+        }
+        let text = self.selected_text()?;
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    /// The cell of the text drawn at `at`, or the nearest one.
+    fn point(&self, at: Position) -> Point {
+        let view = self.view.get();
+        let row =
+            at.y.saturating_sub(view.y)
+                .min(view.height.saturating_sub(1));
+        let column =
+            at.x.saturating_sub(view.x)
+                .min(view.width.saturating_sub(1));
+        Point {
+            row: self.first_row.get() + usize::from(row),
+            column: usize::from(column),
+        }
+    }
+
+    /// The text of the rows of the entry that holds `row`, how they join, and
+    /// the number of its first row.
+    fn entry_rows(&self, row: usize) -> Option<(usize, Vec<String>, Vec<Option<String>>)> {
+        let mut first = self.leading_rows();
+        for slot in &self.entries {
+            let rows = slot.rows(usize::from(self.view.get().width), &self.wraps);
+            if (first..first + rows.len()).contains(&row) {
+                let texts: Vec<_> = rows.iter().map(row_text).collect();
+                let joins = slot.joins(&texts);
+                return Some((first, texts, joins));
+            }
+            first += rows.len();
+        }
+        None
+    }
+
+    fn leading_rows(&self) -> usize {
+        if self.dropped {
+            self.marker_rows().len()
+        } else {
+            0
+        }
+    }
+
+    fn word_at(&self, point: Point) -> Option<Selection> {
+        let (first, texts, _) = self.entry_rows(point.row)?;
+        let (start, end) = selection::word_columns(&texts[point.row - first], point.column)?;
+        Some(Selection {
+            anchor: Point {
+                column: start,
+                ..point
+            },
+            head: Point {
+                column: end,
+                ..point
+            },
+        })
+    }
+
+    /// The line at `point` with all the rows it wraps to.
+    fn line_at(&self, point: Point) -> Option<Selection> {
+        let (first, texts, joins) = self.entry_rows(point.row)?;
+        let at = point.row - first;
+        let start = (0..=at).rev().find(|&row| joins[row].is_none())?;
+        let end = (at + 1..texts.len())
+            .find(|&row| joins[row].is_none())
+            .unwrap_or(texts.len())
+            - 1;
+        Some(Selection {
+            anchor: Point {
+                row: first + start,
+                column: 0,
+            },
+            head: Point {
+                row: first + end,
+                column: texts[end].width().saturating_sub(1),
+            },
+        })
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let selection = self.selection?;
+        if self.selection_width != self.view.get().width {
+            return None;
+        }
+        let (start, end) = selection.ordered();
+        let mut out = String::new();
+        let mut row = start.row;
+        while row <= end.row {
+            let Some((first, texts, joins)) = self.entry_rows(row) else {
+                break;
+            };
+            for (at, text) in texts.iter().enumerate().skip(row - first) {
+                let Some(columns) = selection.columns(first + at) else {
+                    break;
+                };
+                if first + at > start.row {
+                    out.push_str(joins[at].as_deref().unwrap_or("\n"));
+                }
+                out.push_str(selection::slice(text, columns).trim_end());
+            }
+            row = first + texts.len();
+        }
+        Some(out)
+    }
+
+    /// Draws the button that leads back to the newest rows.
+    fn render_jump(&self, frame: &mut Frame, area: Rect) {
+        let label = match self.added - self.seen.get() {
+            0 => format!(" Jump to latest {JUMP_KEY} "),
+            1 => format!(" 1 new message {JUMP_KEY} "),
+            count => format!(" {count} new messages {JUMP_KEY} "),
+        };
+        let width = u16::try_from(label.width()).unwrap_or(u16::MAX);
+        if area.height < JUMP_MIN_ROWS || area.width < width {
+            return;
+        }
+        let button = Rect {
+            x: area.x + (area.width - width) / 2,
+            y: area.bottom() - 1,
+            width,
+            height: 1,
+        };
+        frame.render_widget(Paragraph::new(label).style(crate::theme::status()), button);
+        self.jump.set(Some(button));
     }
 
     /// Moves the view toward older rows. The first move pins the view to the
@@ -385,11 +677,10 @@ impl Chat {
     pub fn render(&self, frame: &mut Frame, area: Rect) {
         let width = usize::from(area.width);
         let height = usize::from(area.height);
+        self.view.set(area);
+        self.jump.set(None);
         let marker: Rows = if self.dropped {
-            wrap_rows(DROPPED_MARKER, width)
-                .into_iter()
-                .map(Line::raw)
-                .collect()
+            self.marker_rows().into_iter().map(Line::raw).collect()
         } else {
             Arc::default()
         };
@@ -404,12 +695,16 @@ impl Chat {
         let max_top = total.saturating_sub(height);
         self.max_top.set(max_top);
         let top = match self.top.get() {
-            Some(top) if top < max_top => top,
+            Some(top) if top < max_top || (self.dragging && top == max_top) => top,
             _ => {
                 self.top.set(None);
                 max_top
             }
         };
+        self.first_row.set(top);
+        if top == max_top {
+            self.seen.set(self.added);
+        }
         let lines: Vec<Line> = blocks
             .iter()
             .flat_map(|block| block.iter())
@@ -417,7 +712,36 @@ impl Chat {
             .take(height)
             .cloned()
             .collect();
+        let widths: Vec<_> = lines.iter().map(Line::width).collect();
         frame.render_widget(Paragraph::new(lines), area);
+        self.render_selection(frame, area, &widths);
+        if top < max_top {
+            self.render_jump(frame, area);
+        }
+    }
+
+    /// Marks the selected text of the rows on screen, which are `widths` wide.
+    fn render_selection(&self, frame: &mut Frame, area: Rect, widths: &[usize]) {
+        let Some(selection) = self
+            .selection
+            .filter(|_| self.selection_width == area.width)
+        else {
+            return;
+        };
+        for ((y, row), width) in area.rows().zip(self.first_row.get()..).zip(widths) {
+            if let Some((first, last)) = selection.columns(row) {
+                let end = last.saturating_add(1).min(*width);
+                let to_u16 = |columns: usize| u16::try_from(columns).unwrap_or(u16::MAX);
+                let selected = Rect {
+                    x: y.x + to_u16(first),
+                    width: to_u16(end.saturating_sub(first)),
+                    ..y
+                };
+                frame
+                    .buffer_mut()
+                    .set_style(selected, Style::default().add_modifier(Modifier::REVERSED));
+            }
+        }
     }
 }
 
@@ -1059,5 +1383,143 @@ mod tests {
         let shown = draw(&chat, 40, HEIGHT);
         assert!(shown.contains("you: **literal**"));
         assert!(shown.contains("hello") && !shown.contains("**hello**"));
+    }
+
+    fn pressed(chat: &mut Chat, x: u16, y: u16, times: usize) -> Option<String> {
+        let now = Instant::now();
+        for _ in 0..times {
+            chat.press(Position::new(x, y), now);
+        }
+        chat.release()
+    }
+
+    #[test]
+    fn a_double_click_takes_the_word_and_a_triple_click_the_whole_wrapped_line() {
+        // Arrange
+        let mut chat = Chat::new();
+        chat.apply(&delta("t-1", "alpha beta gamma delta"));
+        let _ = draw(&chat, 12, 4);
+
+        // Act
+        let word = pressed(&mut chat, 7, 0, 2);
+        chat.clear_selection();
+        chat.clicks = None;
+        let line = pressed(&mut chat, 7, 0, 3);
+
+        // Assert
+        assert_eq!(word.as_deref(), Some("beta"));
+        assert_eq!(line.as_deref(), Some("alpha beta gamma delta"));
+    }
+
+    #[test]
+    fn a_selection_across_messages_keeps_a_line_break_between_them() {
+        // Arrange
+        let mut chat = Chat::new();
+        chat.push_user("hi");
+        chat.apply(&delta("t-1", "alpha beta gamma"));
+        let _ = draw(&chat, 12, 4);
+
+        // Act
+        chat.press(Position::new(5, 0), Instant::now());
+        chat.drag(Position::new(4, 2));
+        let text = chat.release();
+
+        // Assert
+        assert_eq!(text.as_deref(), Some("hi\nalpha beta gamma"));
+    }
+
+    #[test]
+    fn a_selection_is_gone_after_the_width_changes() {
+        // Arrange
+        let mut chat = Chat::new();
+        chat.apply(&delta("t-1", "alpha beta"));
+        let _ = draw(&chat, 12, 4);
+        chat.press(Position::new(0, 0), Instant::now());
+        chat.drag(Position::new(4, 0));
+
+        // Act
+        let _ = draw(&chat, 8, 4);
+
+        // Assert
+        assert_eq!(chat.release(), None);
+    }
+
+    #[test]
+    fn dragging_past_the_top_scrolls_and_text_that_arrives_does_not_move_the_rows() {
+        // Arrange
+        let mut chat = Chat::new();
+        chat.apply(&delta("t-1", "a\nb\nc\nd"));
+        let _ = screen(10, 4, |frame| chat.render(frame, Rect::new(0, 2, 10, 2)));
+
+        // Act
+        chat.press(Position::new(0, 3), Instant::now());
+        chat.drag(Position::new(0, 0));
+        chat.apply(&delta("t-1", "\ne\nf"));
+        let _ = screen(10, 4, |frame| chat.render(frame, Rect::new(0, 2, 10, 2)));
+        let text = chat.release();
+
+        // Assert
+        assert_eq!(text.as_deref(), Some("c\nd"));
+    }
+
+    #[test]
+    fn the_highlight_ends_where_the_text_of_a_row_ends() {
+        // Arrange
+        let mut chat = Chat::new();
+        chat.apply(&delta("t-1", "ab\ncd"));
+        let _ = draw(&chat, 10, 2);
+        chat.press(Position::new(1, 0), Instant::now());
+        chat.drag(Position::new(5, 1));
+
+        // Act
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 2)).unwrap();
+        terminal
+            .draw(|frame| chat.render(frame, frame.area()))
+            .unwrap();
+
+        // Assert
+        let cells = terminal.backend().buffer().content().iter().enumerate();
+        let marked: Vec<_> = cells
+            .filter(|(_, cell)| cell.modifier.contains(Modifier::REVERSED))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(marked, [1, 10, 11]);
+    }
+
+    #[test]
+    fn text_that_arrives_during_a_drag_at_the_newest_row_does_not_move_the_rows() {
+        // Arrange
+        let mut chat = Chat::new();
+        chat.apply(&delta("t-1", "a\nb\nc\nd"));
+        let _ = draw(&chat, 10, 2);
+
+        // Act
+        chat.press(Position::new(0, 0), Instant::now());
+        let before = draw(&chat, 10, 2);
+        chat.apply(&delta("t-1", "\ne\nf"));
+        let during = draw(&chat, 10, 2);
+
+        // Assert
+        assert_eq!(during, before);
+    }
+
+    #[test]
+    fn a_scrolled_view_stays_on_its_rows_when_the_oldest_message_is_dropped() {
+        // Arrange
+        let mut chat = Chat::new();
+        for n in 0..MAX_ENTRIES {
+            chat.apply(&delta(&format!("t-{n}"), &format!("m{n}")));
+        }
+        let _ = draw(&chat, 30, 2);
+        chat.scroll_up(10);
+        let before = draw(&chat, 30, 2);
+
+        // Act
+        chat.apply(&delta("new", "last"));
+        chat.apply(&delta("newer", "last"));
+
+        // Assert
+        assert_eq!(draw(&chat, 30, 2), before);
     }
 }

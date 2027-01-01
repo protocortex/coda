@@ -2,6 +2,7 @@
 
 //! UI state, key handling and rendering.
 
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12,15 +13,18 @@ use coda_config::tui::NotifyMode;
 use coda_protocol::events::{Event, InterruptCause, TodoItem};
 use coda_protocol::methods::{Capabilities, SessionDiffResult, SessionSummary};
 use coda_protocol::types::{BackendKind, Mode, SessionId, SessionInfo, TurnId};
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Position};
 use ratatui::widgets::Paragraph;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::activity::{self, Stage};
 use crate::cache_hint::{self, CacheHint};
 use crate::chat::Chat;
+use crate::clipboard::{Clipboard, Copied};
 use crate::commands::{self, Command, CommandError, Resolved, UserCommands};
 use crate::completion;
 use crate::diffview::{self, DiffView};
@@ -51,7 +55,8 @@ const QUIT_CONFIRM_NOTICE: &str = "Press Ctrl+C again to quit.";
 /// Shown after Ctrl+C in a running turn, where a second press cancels again.
 const BUSY_HINT: &str = "Cancelling. Esc then Ctrl+D to quit.";
 /// Rows a page key moves the transcript.
-const PAGE_ROWS: usize = 5;
+/// Rows one step of the wheel moves.
+const WHEEL_ROWS: usize = 3;
 /// Shown in the transcript when no provider is enabled in the config.
 pub const SETUP_GUIDANCE: &str = "No provider is enabled. Run `coda init`, enable one in config.toml, then run `coda daemon restart`.";
 /// Closes the connection line after the daemon went away.
@@ -186,7 +191,10 @@ pub struct App {
     quit: bool,
     idle_ctrl_c_at: Option<Instant>,
     /// A short-lived line that replaces the connection line.
-    hint: Option<(Instant, &'static str)>,
+    hint: Option<(Instant, Cow<'static, str>)>,
+    /// Selected text waiting to be copied, and how to copy it.
+    copy: Option<String>,
+    clipboard: Clipboard,
     /// When to warn that the prompt cache has likely expired.
     cache_hint: CacheHint,
     /// When the session last had a message or ended a turn, in milliseconds since
@@ -225,6 +233,8 @@ impl App {
             quit: false,
             idle_ctrl_c_at: None,
             hint: None,
+            copy: None,
+            clipboard: Clipboard::default(),
             cache_hint: CacheHint::default(),
             last_active_ms: None,
             compacting_since: None,
@@ -464,10 +474,89 @@ impl App {
         self.handle_key_at(key, Instant::now());
     }
 
+    /// Handles a key, then shows the answer when it added one to the transcript.
     fn handle_key_at(&mut self, key: KeyEvent, now: Instant) {
         if key.kind == KeyEventKind::Release {
             return;
         }
+        let added = self.chat.added();
+        self.chat.clear_selection();
+        self.dispatch_key(key, now);
+        if self.chat.added() != added {
+            self.chat.follow();
+        }
+    }
+
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        self.handle_mouse_at(mouse, Instant::now());
+    }
+
+    fn handle_mouse_at(&mut self, mouse: MouseEvent, now: Instant) {
+        let at = Position::new(mouse.column, mouse.row);
+        if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
+            // Also when a prompt opened during the drag, or the drag never ends.
+            self.copy = self.chat.release();
+            return;
+        }
+        if self.overlay.is_active() {
+            return;
+        }
+        if self.diff_view.is_some() || self.picker.is_some() {
+            self.turn_wheel(mouse.kind, now);
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.chat.scroll_up(WHEEL_ROWS),
+            MouseEventKind::ScrollDown => self.chat.scroll_down(WHEEL_ROWS),
+            MouseEventKind::Down(MouseButton::Left) => self.chat.press(at, now),
+            MouseEventKind::Drag(MouseButton::Left) => self.chat.drag(at),
+            _ => {}
+        }
+    }
+
+    /// Turns the wheel into arrow keys for a window that has its own list.
+    fn turn_wheel(&mut self, kind: MouseEventKind, now: Instant) {
+        let code = match kind {
+            MouseEventKind::ScrollUp => KeyCode::Up,
+            MouseEventKind::ScrollDown => KeyCode::Down,
+            _ => return,
+        };
+        let steps = if self.diff_view.is_some() {
+            WHEEL_ROWS
+        } else {
+            1
+        };
+        for _ in 0..steps {
+            self.dispatch_key(KeyEvent::new(code, KeyModifiers::NONE), now);
+        }
+    }
+
+    pub fn set_clipboard(&mut self, clipboard: Clipboard) {
+        self.clipboard = clipboard;
+    }
+
+    #[must_use]
+    pub fn clipboard(&self) -> Clipboard {
+        self.clipboard
+    }
+
+    /// The text the user selected since the last call.
+    pub fn take_copy(&mut self) -> Option<String> {
+        self.copy.take()
+    }
+
+    /// Says for a moment that `characters` were copied.
+    pub fn show_copied(&mut self, copied: Copied, characters: usize) {
+        let text = match copied {
+            Copied::ToProgram => format!("Copied {characters} characters."),
+            Copied::ToTerminal => {
+                format!("Asked the terminal to copy {characters} characters.")
+            }
+        };
+        self.hint = Some((Instant::now(), text.into()));
+    }
+
+    fn dispatch_key(&mut self, key: KeyEvent, now: Instant) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('c') && self.diff_view.take().is_some() {
             return;
@@ -532,7 +621,7 @@ impl App {
         if busy {
             self.idle_ctrl_c_at = None;
             if self.turn_running {
-                self.hint = Some((now, BUSY_HINT));
+                self.hint = Some((now, BUSY_HINT.into()));
             }
             return;
         }
@@ -543,7 +632,7 @@ impl App {
             self.quit = true;
         } else {
             self.idle_ctrl_c_at = Some(now);
-            self.hint = Some((now, QUIT_CONFIRM_NOTICE));
+            self.hint = Some((now, QUIT_CONFIRM_NOTICE.into()));
         }
     }
 
@@ -647,9 +736,12 @@ impl App {
     }
 
     fn handle_prompt_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::PageUp => self.chat.scroll_up(PAGE_ROWS),
-            KeyCode::PageDown => self.chat.scroll_down(PAGE_ROWS),
+            KeyCode::PageUp => self.chat.scroll_up(self.chat.half_page()),
+            KeyCode::PageDown => self.chat.scroll_down(self.chat.half_page()),
+            KeyCode::Home if ctrl => self.chat.scroll_up(usize::MAX),
+            KeyCode::End if ctrl => self.chat.follow(),
             KeyCode::Tab if self.compact_offered(unix_ms()) => {
                 self.compacting_since = self.send(LinkCommand::Compact).then(Instant::now);
             }
@@ -964,6 +1056,14 @@ impl App {
     }
 
     pub fn handle_paste(&mut self, pasted: &str) {
+        let added = self.chat.added();
+        self.take_paste(pasted);
+        if self.chat.added() != added {
+            self.chat.follow();
+        }
+    }
+
+    fn take_paste(&mut self, pasted: &str) {
         if self.picker.is_some() || self.diff_view.is_some() {
             return;
         }
@@ -1095,11 +1195,11 @@ impl App {
 
     fn connection_text(&self, now: Instant) -> String {
         let lost = matches!(self.connection, ConnectionState::Disconnected(_));
-        if let Some((shown_at, hint)) = self.hint
+        if let Some((shown_at, hint)) = &self.hint
             && !lost
-            && now.duration_since(shown_at) <= QUIT_CONFIRM_WINDOW
+            && now.duration_since(*shown_at) <= QUIT_CONFIRM_WINDOW
         {
-            return hint.to_owned();
+            return hint.to_string();
         }
         if !lost
             && matches!(self.connection, ConnectionState::Connected)
@@ -1150,7 +1250,9 @@ impl Default for App {
 mod tests {
     use std::collections::BTreeMap;
 
-    use crossterm::event::{KeyCode, KeyEventKind, KeyEventState, KeyModifiers};
+    use crossterm::event::{
+        KeyCode, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEventKind,
+    };
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -4159,5 +4261,155 @@ mod tests {
         assert!(!idle.contains("Stopping"), "{idle}");
         assert!(next.contains("Working"), "{next}");
         assert!(!next.contains("Stopping"), "{next}");
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn drag(app: &mut App, from: (u16, u16), to: (u16, u16)) {
+        let left = MouseButton::Left;
+        app.handle_mouse(mouse(MouseEventKind::Down(left), from.0, from.1));
+        app.handle_mouse(mouse(MouseEventKind::Drag(left), to.0, to.1));
+        app.handle_mouse(mouse(MouseEventKind::Up(left), to.0, to.1));
+    }
+
+    /// An app that has drawn `lines` numbered lines, so the view has a place on screen.
+    fn app_with_lines(lines: usize) -> App {
+        let mut app = App::new();
+        let text: Vec<_> = (0..lines).map(|n| format!("line {n}")).collect();
+        app.chat.push_user(text.join("\n"));
+        let _ = screen(&app);
+        app
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_transcript_and_back_to_the_newest_row() {
+        // Arrange
+        let mut app = app_with_lines(50);
+
+        // Act
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, 5, 3));
+        let up = screen(&app);
+        app.handle_mouse(mouse(MouseEventKind::ScrollDown, 5, 3));
+        let down = screen(&app);
+
+        // Assert
+        assert!(up.contains("line 45") && !up.contains("line 49"), "{up}");
+        assert!(down.contains("line 49"), "{down}");
+    }
+
+    #[test]
+    fn dragging_over_the_transcript_copies_the_text_on_release() {
+        // Arrange
+        let mut app = app_with_lines(3);
+
+        // Act
+        drag(&mut app, (6, 1), (4, 2));
+
+        // Assert
+        assert_eq!(app.take_copy().as_deref(), Some("line 0\nline"));
+        assert_eq!(app.take_copy(), None);
+    }
+
+    #[test]
+    fn a_click_without_a_drag_copies_nothing() {
+        // Arrange
+        let mut app = app_with_lines(3);
+
+        // Act
+        drag(&mut app, (6, 1), (6, 1));
+
+        // Assert
+        assert_eq!(app.take_copy(), None);
+    }
+
+    #[test]
+    fn a_drag_while_an_approval_waits_selects_nothing() {
+        // Arrange
+        let mut app = app_with_lines(3);
+        app.handle_event(prompt("r-1"));
+
+        // Act
+        drag(&mut app, (1, 1), (6, 2));
+
+        // Assert
+        assert_eq!(app.take_copy(), None);
+    }
+
+    #[test]
+    fn a_notice_from_the_daemon_leaves_a_scrolled_view_alone_and_offers_a_jump() {
+        // Arrange
+        let mut app = app_with_lines(50);
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, 5, 3));
+
+        // Act
+        app.handle_event(LinkEvent::Notice("something happened".to_owned()));
+        let shown = screen(&app);
+
+        // Assert
+        assert!(!shown.contains("something happened"), "{shown}");
+        assert!(shown.contains("1 new message"), "{shown}");
+    }
+
+    #[test]
+    fn clicking_the_jump_button_shows_the_newest_row() {
+        // Arrange
+        let mut app = app_with_lines(50);
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, 5, 3));
+        let shown = screen(&app);
+        let row = shown
+            .lines()
+            .position(|line| line.contains("Jump to latest"))
+            .unwrap();
+
+        // Act
+        let at = (20, u16::try_from(row).unwrap());
+        drag(&mut app, at, at);
+
+        // Assert
+        let shown = screen(&app);
+        assert!(shown.contains("line 49"), "{shown}");
+        assert!(!shown.contains("Jump to latest"), "{shown}");
+    }
+
+    #[test]
+    fn control_home_and_end_go_to_the_ends_of_the_transcript() {
+        // Arrange
+        let mut app = app_with_lines(50);
+        let ctrl = |code| key(code, KeyModifiers::CONTROL, KeyEventKind::Press);
+
+        // Act
+        app.handle_key(ctrl(KeyCode::Home));
+        let first = screen(&app);
+        app.handle_key(ctrl(KeyCode::End));
+        let last = screen(&app);
+
+        // Assert
+        assert!(first.contains("line 0"), "{first}");
+        assert!(last.contains("line 49"), "{last}");
+    }
+
+    #[test]
+    fn a_command_answer_is_shown_even_when_the_view_was_scrolled_up() {
+        // Arrange
+        let mut app = app_with_lines(50);
+        app.handle_mouse(mouse(MouseEventKind::ScrollUp, 5, 3));
+
+        // Act
+        for ch in "/nope".chars() {
+            app.handle_key(press(KeyCode::Char(ch)));
+        }
+        app.handle_key(press(KeyCode::Enter));
+
+        // Assert
+        let shown = screen(&app);
+        assert!(shown.contains("nope"), "{shown}");
+        assert!(!shown.contains("Jump to latest"), "{shown}");
     }
 }

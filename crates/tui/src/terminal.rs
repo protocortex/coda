@@ -12,6 +12,7 @@ use crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
+use crossterm::style::Print;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -79,6 +80,46 @@ pub fn restore_stdout(key_flags: &Arc<AtomicBool>) {
     let _ = AnsiMode::with_key_flags(io::stdout(), SystemRawMode, Arc::clone(key_flags)).leave();
 }
 
+/// Takes button, drag and wheel reports in the form that has no column limit.
+/// crossterm's own command also asks for every movement of the mouse, and each
+/// of those would draw the screen again.
+const ENABLE_MOUSE: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+const DISABLE_MOUSE: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
+const BEGIN_FRAME: &[u8] = b"\x1b[?2026h";
+const END_FRAME: &[u8] = b"\x1b[?2026l";
+
+/// Holds what is written until it is flushed, then writes it as one
+/// synchronized update, which the terminal shows at once and not in parts.
+pub struct FrameWriter<W: Write> {
+    out: W,
+    frame: Vec<u8>,
+}
+
+impl<W: Write> FrameWriter<W> {
+    pub fn new(out: W) -> Self {
+        Self {
+            out,
+            frame: Vec::new(),
+        }
+    }
+}
+
+impl<W: Write> Write for FrameWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.frame.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.frame.is_empty() {
+            let frame = std::mem::take(&mut self.frame);
+            self.out
+                .write_all(&[BEGIN_FRAME, &frame, END_FRAME].concat())?;
+        }
+        self.out.flush()
+    }
+}
+
 /// Runs `restore` before the previously installed panic hook, so the panic
 /// message prints on the normal screen instead of vanishing with the alternate one.
 pub fn install_panic_hook(restore: impl Fn() + Send + Sync + 'static) {
@@ -120,6 +161,7 @@ pub struct AnsiMode<W: Write, R: RawMode> {
     /// Whether the key flags are pushed. A pop takes one entry off the terminal's
     /// stack, so it goes out once per push, from whichever restore comes first.
     key_flags: Arc<AtomicBool>,
+    mouse: bool,
 }
 
 impl<W: Write, R: RawMode> AnsiMode<W, R> {
@@ -134,7 +176,15 @@ impl<W: Write, R: RawMode> AnsiMode<W, R> {
             out,
             raw,
             key_flags,
+            mouse: false,
         }
+    }
+
+    /// Asks the terminal for mouse reports as well when `mouse` is true.
+    #[must_use]
+    pub fn with_mouse(mut self, mouse: bool) -> Self {
+        self.mouse = mouse;
+        self
     }
 
     #[must_use]
@@ -153,6 +203,9 @@ impl<W: Write, R: RawMode> TerminalMode for AnsiMode<W, R> {
             EnableFocusChange,
             Hide
         )?;
+        if self.mouse {
+            execute!(self.out, Print(ENABLE_MOUSE))?;
+        }
         execute!(
             self.out,
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
@@ -170,6 +223,7 @@ impl<W: Write, R: RawMode> TerminalMode for AnsiMode<W, R> {
         };
         let screen = execute!(
             self.out,
+            Print(DISABLE_MOUSE),
             Show,
             DisableFocusChange,
             DisableBracketedPaste,
@@ -344,6 +398,41 @@ mod tests {
         assert!(entered.contains(ENABLE_FOCUS), "{entered:?}");
         assert!(!entered.contains(DISABLE_FOCUS), "{entered:?}");
         assert_eq!(written.matches(DISABLE_FOCUS).count(), 1, "{written:?}");
+    }
+
+    #[test]
+    fn mouse_reports_are_asked_for_only_when_wanted_and_always_stopped_on_exit() {
+        // Arrange
+        let (without, with) = (Recording::default(), Recording::default());
+        let mode = |log: &Recording| {
+            AnsiMode::new(RecordingWriter(log.clone()), RecordingRaw(log.clone()))
+        };
+
+        // Act
+        drop(TerminalGuard::new(mode(&without)).unwrap());
+        drop(TerminalGuard::new(mode(&with).with_mouse(true)).unwrap());
+
+        // Assert
+        assert!(!joined(&without).contains(ENABLE_MOUSE));
+        assert!(joined(&with).contains(ENABLE_MOUSE));
+        assert!(joined(&without).contains(DISABLE_MOUSE));
+        assert!(joined(&with).contains(DISABLE_MOUSE));
+    }
+
+    #[test]
+    fn a_frame_reaches_the_terminal_as_one_synchronized_update() {
+        // Arrange
+        let mut out = Vec::new();
+        let mut writer = FrameWriter::new(&mut out);
+
+        // Act
+        writer.write_all(b"one").unwrap();
+        writer.write_all(b"two").unwrap();
+        writer.flush().unwrap();
+        writer.flush().unwrap();
+
+        // Assert
+        assert_eq!(out, b"\x1b[?2026honetwo\x1b[?2026l");
     }
 
     #[test]

@@ -6,6 +6,7 @@ pub mod activity;
 pub mod app;
 pub mod cache_hint;
 pub mod chat;
+pub mod clipboard;
 pub mod commands;
 pub mod completion;
 pub mod diffview;
@@ -17,6 +18,7 @@ pub mod notify;
 pub mod paste;
 pub mod permission;
 pub mod picker;
+pub mod selection;
 pub mod sessions;
 pub mod status;
 pub mod terminal;
@@ -33,7 +35,7 @@ use std::time::Duration;
 
 use coda_config::timing::Timing;
 use coda_config::tui::NotifyMode;
-use crossterm::event::{self, Event, KeyEvent};
+use crossterm::event::{self, Event, KeyEvent, MouseEvent};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::signal::unix::{SignalKind, signal};
@@ -42,10 +44,13 @@ use tracing::instrument::WithSubscriber;
 use tracing::{Dispatch, warn};
 
 use app::{App, LinkEvent};
+use clipboard::Clipboard;
 use commands::UserCommands;
 use logs::LogBuffer;
 use sessions::{LinkCommand, LinkConfig, run_link};
-use terminal::{AnsiMode, SystemRawMode, TerminalGuard, install_panic_hook, restore_stdout};
+use terminal::{
+    AnsiMode, FrameWriter, SystemRawMode, TerminalGuard, install_panic_hook, restore_stdout,
+};
 
 const KEY_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// How long quitting waits for the link to close the session it created.
@@ -77,6 +82,8 @@ pub enum UserInput {
     Paste(String),
     /// The terminal gained (`true`) or lost (`false`) focus.
     Focus(bool),
+    /// A button, drag or wheel report.
+    Mouse(MouseEvent),
 }
 
 /// A source of user input that gives up after a short wait so the UI can redraw.
@@ -100,8 +107,9 @@ impl KeySource for TerminalKeys {
             Event::Key(key) => Ok(Some(UserInput::Key(key))),
             Event::Paste(text) => Ok(Some(UserInput::Paste(text))),
             Event::FocusGained => Ok(Some(UserInput::Focus(true))),
+            Event::Mouse(mouse) => Ok(Some(UserInput::Mouse(mouse))),
             Event::FocusLost => Ok(Some(UserInput::Focus(false))),
-            _ => Ok(None),
+            Event::Resize(..) => Ok(None),
         }
     }
 }
@@ -148,8 +156,19 @@ where
             Some(UserInput::Key(key)) => app.handle_key(key),
             Some(UserInput::Paste(text)) => app.handle_paste(&text),
             Some(UserInput::Focus(gained)) => app.set_focus(gained),
+            Some(UserInput::Mouse(mouse)) => app.handle_mouse(mouse),
             None => {}
         }
+        copy(app, out)?;
+    }
+    Ok(())
+}
+
+/// Puts the text the user selected on the clipboard, if any.
+fn copy(app: &mut App, out: &mut impl Write) -> Result<(), TuiError> {
+    if let Some(text) = app.take_copy() {
+        let copied = app.clipboard().copy(&text, out)?;
+        app.show_copied(copied, text.chars().count());
     }
     Ok(())
 }
@@ -186,6 +205,10 @@ pub struct Startup {
     /// When to warn that a large session's prompt cache has likely expired. The
     /// default is off.
     pub cache_hint: cache_hint::CacheHint,
+    /// Take mouse reports from the terminal, for the wheel and for selecting text.
+    pub mouse: bool,
+    /// How selected text reaches the clipboard.
+    pub clipboard: Clipboard,
 }
 
 /// Shows the connection state and runs until the user quits or `shutdown`
@@ -224,6 +247,7 @@ where
     app.set_user_commands(user_commands);
     app.set_notify(startup.notify);
     app.set_cache_hint(startup.cache_hint);
+    app.set_clipboard(startup.clipboard);
     if startup.needs_setup {
         app.show_setup_guidance();
     }
@@ -312,11 +336,11 @@ pub async fn run(
 ) -> Result<(), TuiError> {
     let shutdown = termination()?;
     let logs = LogBuffer::default();
-    let mode = AnsiMode::new(io::stdout(), SystemRawMode);
+    let mode = AnsiMode::new(io::stdout(), SystemRawMode).with_mouse(startup.mouse);
     let key_flags = mode.key_flags();
     let guard = TerminalGuard::new(mode)?;
     install_panic_hook(move || restore_stdout(&key_flags));
-    let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let terminal = Terminal::new(CrosstermBackend::new(FrameWriter::new(io::stdout())))?;
     let session = run_session(
         terminal,
         socket_path,
