@@ -1581,7 +1581,7 @@ mod tests {
             "{bottom}"
         );
         chat.scroll_up(usize::MAX);
-        let top = draw(&chat, 30, 4);
+        let top = draw(&chat, 30, 6);
         assert!(top.starts_with(DROPPED_MARKER), "{top}");
         assert!(top.contains("m5"), "{top}");
         assert!(!top.contains("m4 "), "{top}");
