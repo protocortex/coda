@@ -34,6 +34,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const QUEUE: usize = 64;
 const SCREEN_WIDTH: u16 = 160;
 const SCREEN_HEIGHT: u16 = 24;
+/// High enough for the whole help window.
+const HELP_HEIGHT: u16 = 90;
 const REQUEST_LOG: &str = "requests.jsonl";
 
 const CHECK: &str = "---\nname: \"check\"\ndescription: \"Reviews a change.\"\n\
@@ -114,7 +116,24 @@ fn sent(commands: &mut UnboundedReceiver<LinkCommand>) -> Vec<LinkCommand> {
 }
 
 fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(SCREEN_WIDTH, SCREEN_HEIGHT)).unwrap();
+    draw(app, SCREEN_HEIGHT)
+}
+
+/// Opens the help window, and gives its text with single spaces and no line ends.
+fn help(app: &mut App) -> String {
+    type_line(app, "/help");
+    let shown = draw(app, HELP_HEIGHT);
+    let inside = shown
+        .lines()
+        .filter_map(|row| row.split_once('│')?.1.split_once('│'));
+    inside
+        .flat_map(|(text, _)| text.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn draw(app: &App, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(SCREEN_WIDTH, height)).unwrap();
     terminal.draw(|frame| app.render(frame)).unwrap();
     terminal
         .backend()
@@ -294,13 +313,12 @@ fn a_skipped_definition_file_is_announced_when_the_ui_opens_and_in_help() {
     // Act
     let (mut app, _link) = app_with(f.untrusted());
     let opening = screen(&app);
-    type_line(&mut app, "/help");
-    let after_help = screen(&app);
+    let after_help = help(&mut app);
 
     // Assert
     let notice = "1 definition file was skipped or only partly used; run `coda agents lint`";
     assert!(opening.contains(notice), "{opening}");
-    assert_eq!(after_help.matches(notice).count(), 2, "{after_help}");
+    assert!(after_help.contains(notice), "{after_help}");
 }
 
 #[test]
@@ -317,7 +335,7 @@ fn a_project_file_waiting_to_replace_a_user_command_is_announced_and_the_user_co
     // Act
     let opening = screen(&app);
     type_line(&mut app, "/deploy staging");
-    type_line(&mut app, "/help");
+    let shown = help(&mut app);
 
     // Assert
     let notice = "a project file for /deploy waits for trust; \
@@ -327,8 +345,7 @@ fn a_project_file_waiting_to_replace_a_user_command_is_announced_and_the_user_co
         sent(&mut link),
         [LinkCommand::Send("User deploy staging".to_owned())]
     );
-    let shown = screen(&app);
-    assert_eq!(shown.matches(notice).count(), 2, "{shown}");
+    assert!(shown.contains(notice), "{shown}");
 }
 
 #[test]
@@ -408,25 +425,23 @@ fn a_pending_project_command_is_listed_as_pending_and_does_not_run() {
 
     // Act
     type_line(&mut app, "/deploy now");
-    type_line(&mut app, "/help");
+    let refused = screen(&app);
+    let shown = help(&mut app);
 
     // Assert
     assert_eq!(sent(&mut link), []);
-    let shown = screen(&app);
     assert!(
-        shown.contains("/deploy is a project command that is not in use"),
-        "{shown}"
+        refused.contains("/deploy is a project command that is not in use"),
+        "{refused}"
     );
     assert!(
         shown.contains("/deploy: project command, pending"),
         "{shown}"
     );
     assert!(shown.contains("coda agents trust"), "{shown}");
-    assert_eq!(
-        shown.matches("then restart the UI").count(),
-        2,
-        "the refusal and the help line both say a restart is needed: {shown}"
-    );
+    for text in [refused, shown] {
+        assert!(text.contains("then restart the UI"), "{text}");
+    }
 }
 
 #[test]
@@ -438,15 +453,14 @@ fn a_trusted_project_command_runs_and_help_names_its_source() {
 
     // Act
     type_line(&mut app, "/deploy staging");
-    type_line(&mut app, "/help");
+    let shown = help(&mut app);
 
     // Assert
     assert_eq!(
         sent(&mut link),
         [LinkCommand::Send("Deploy staging".to_owned())]
     );
-    let shown = screen(&app);
-    assert!(shown.contains("/deploy: Ships it. (project)"), "{shown}");
+    assert!(shown.contains("/deploy Ships it. (project)"), "{shown}");
     assert!(!shown.contains("pending"), "{shown}");
 }
 
@@ -459,18 +473,17 @@ fn help_lists_the_built_ins_and_each_command_file_with_its_hint() {
     let (mut app, mut link) = app_with(f.untrusted());
 
     // Act
-    type_line(&mut app, "/help");
+    let shown = help(&mut app);
 
     // Assert
     assert_eq!(sent(&mut link), []);
-    let shown = screen(&app);
-    assert!(shown.contains("Built-in commands: /sessions"), "{shown}");
+    assert!(shown.contains("Commands /new"), "{shown}");
     assert!(
-        shown.contains("/check <change>: Reviews a change. (user)"),
+        shown.contains("/check <change> Reviews a change. (user)"),
         "{shown}"
     );
     assert!(
-        shown.contains("/status: Summarizes the repo. (user)"),
+        shown.contains("/status Summarizes the repo. (user)"),
         "{shown}"
     );
 }
@@ -570,12 +583,11 @@ fn a_pending_project_command_named_after_a_built_in_is_reported_as_a_clash() {
     let (mut app, mut link) = app_with(f.untrusted());
 
     // Act
-    type_line(&mut app, "/help");
     type_line(&mut app, "/new");
+    let shown = help(&mut app);
 
     // Assert
     assert_eq!(sent(&mut link), [LinkCommand::New]);
-    let shown = screen(&app);
     assert!(shown.contains("/new is a built-in command"), "{shown}");
     assert!(shown.contains("project command file /new"), "{shown}");
     assert!(!shown.contains("/new: project command, pending"), "{shown}");
@@ -590,11 +602,10 @@ fn a_command_file_failure_is_a_warning_and_the_built_ins_still_work() {
 
     // Act
     type_line(&mut app, "/new");
-    type_line(&mut app, "/help");
+    let shown = help(&mut app);
 
     // Assert
     assert_eq!(sent(&mut link), [LinkCommand::New]);
-    let shown = screen(&app);
     assert!(shown.contains("the store is locked"), "{shown}");
 }
 

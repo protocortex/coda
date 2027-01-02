@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use coda_abilities::all;
+use coda_abilities::{AbilityDefinition, all};
 use coda_agents::{Catalog, CommandDef, CommandLookupError, Kind, Source};
 use coda_config::config::{AbilityTarget, ModeBase, RunMode};
 use coda_protocol::types::{Mode, SessionId};
@@ -12,37 +12,98 @@ use coda_protocol::types::{Mode, SessionId};
 const MODE_COMMAND: &str = "mode";
 
 use crate::permission::sanitize;
+use crate::shortcuts::{self, Action};
 
 const SLASH: char = '/';
 const PLAN_SAVE: &str = "save";
-/// The commands the UI itself runs. They win over a command file of the same name.
-const COMMANDS: [&str; 16] = [
-    "theme",
-    "sessions",
-    "diff",
-    "limits",
-    "resume-at-reset",
-    "new",
-    "resume",
-    "model",
-    "backend",
-    "plan",
-    "ability",
-    "abilities",
-    "implement",
-    "review",
-    "help",
-    "quit",
+/// A command the UI itself runs. It wins over a command file of the same name.
+#[derive(Clone, Copy)]
+struct BuiltIn {
+    name: &'static str,
+    /// What follows the name, when something can.
+    arguments: &'static str,
+    about: &'static str,
+    action: Option<Action>,
+}
+
+const fn built_in(name: &'static str, arguments: &'static str, about: &'static str) -> BuiltIn {
+    BuiltIn {
+        name,
+        arguments,
+        about,
+        action: None,
+    }
+}
+
+const fn with_keys(command: BuiltIn, action: Action) -> BuiltIn {
+    BuiltIn {
+        action: Some(action),
+        ..command
+    }
+}
+
+const COMMANDS: [BuiltIn; 16] = [
+    built_in("new", "", "Start a new session with an empty context"),
+    with_keys(
+        built_in("sessions", "", "Go back to an earlier session"),
+        Action::Sessions,
+    ),
+    built_in("model", "<alias>", "Change the model of this session"),
+    built_in(
+        "backend",
+        "[name]",
+        "List the backends, or start a session on one",
+    ),
+    with_keys(
+        built_in("diff", "", "Show what the last turn changed"),
+        Action::Diff,
+    ),
+    built_in("review", "[target]", "Review the branch, or what you name"),
+    built_in(
+        "plan",
+        "[save <path>]",
+        "Let the agent read and plan, but change nothing",
+    ),
+    built_in("implement", "", "Carry out the plan"),
+    built_in("limits", "", "Show the tokens used and the plan limits"),
+    built_in("theme", "[name]", "Change the colors"),
+    built_in("resume", "<id>", "Open a session by its id"),
+    built_in(
+        "resume-at-reset",
+        "[on|off]",
+        "Go on by itself when a plan limit resets",
+    ),
+    built_in("abilities", "[name]", "Describe the abilities"),
+    built_in("ability", "<name> <task>", "Run an ability"),
+    built_in("help", "", "Show the keys and commands"),
+    with_keys(built_in("quit", "", "Leave Coda"), Action::Quit),
 ];
-fn built_in_help() -> String {
-    let abilities = all()
-        .iter()
-        .map(coda_abilities::AbilityDefinition::name)
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "Built-in commands: /sessions or Ctrl+K, /new, /resume <id>, /model <alias>, /backend [name], /plan [save <path>], /abilities [name], /ability <name> <task> ({abilities}), /implement, /diff, /review [target], /limits, /theme [name], /resume-at-reset [on|off], /help, /quit"
-    )
+
+/// Opens an argument that a command cannot run without.
+const REQUIRED: char = '<';
+
+fn is_built_in(name: &str) -> bool {
+    COMMANDS.iter().any(|command| command.name == name)
+}
+
+/// A command as a list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listed {
+    /// With its slash, such as `/model`.
+    pub(crate) name: String,
+    pub(crate) arguments: String,
+    pub(crate) about: String,
+    /// The chord that does the same, or nothing.
+    pub(crate) keys: &'static str,
+    /// Where the file of a user or project command comes from.
+    pub(crate) source: Option<&'static str>,
+}
+
+impl Listed {
+    /// Whether it does nothing without an argument.
+    pub(crate) fn needs_argument(&self) -> bool {
+        self.arguments.starts_with(REQUIRED)
+    }
 }
 
 /// A command the user can type instead of a message.
@@ -162,7 +223,7 @@ pub fn parse(line: &str) -> Result<Option<Command>, CommandError> {
         return Ok(None);
     }
     if rest.contains(SLASH) {
-        return if COMMANDS.contains(&name) {
+        return if is_built_in(name) {
             Err(CommandError::Unknown(word.to_owned()))
         } else {
             Ok(None)
@@ -443,7 +504,7 @@ impl UserCommands {
             .collect();
         commands.replaceable = waiting
             .iter()
-            .filter(|name| !COMMANDS.contains(name))
+            .filter(|name| !is_built_in(name))
             .filter_map(|name| {
                 catalog
                     .command(name)
@@ -455,7 +516,7 @@ impl UserCommands {
             .map(|name| (name.to_owned(), Source::Project));
         for (name, source) in loaded.chain(waiting) {
             // Trusting a waiting file would not make it run, so it is a clash, not a wait.
-            if COMMANDS.contains(&name.as_str()) {
+            if is_built_in(&name) {
                 commands.shadowed.push((name, source));
                 continue;
             }
@@ -524,10 +585,45 @@ impl UserCommands {
             .collect()
     }
 
-    /// The lines `/help` shows.
+    /// Every command that can run: the built-in ones, then the ones from files.
+    pub(crate) fn listed(&self) -> Vec<Listed> {
+        let built_in = COMMANDS.iter().map(|command| Listed {
+            name: format!("{SLASH}{}", command.name),
+            arguments: command.arguments.to_owned(),
+            about: command.about.to_owned(),
+            keys: command.action.map_or("", shortcuts::keys),
+            source: None,
+        });
+        let from_files = self.named.iter().filter_map(|(name, lookup)| {
+            let command = lookup.as_ref().ok()?;
+            let hint = command.def.argument_hint.as_deref().unwrap_or_default();
+            Some(Listed {
+                name: format!("{SLASH}{name}"),
+                arguments: sanitize(hint).0,
+                about: sanitize(&command.def.description).0,
+                keys: "",
+                source: (command.source != Source::Builtin).then(|| command.source.as_str()),
+            })
+        });
+        built_in.chain(from_files).collect()
+    }
+
+    /// Everything the help window lists, as plain text.
     #[must_use]
     pub fn help_lines(&self) -> Vec<String> {
-        let mut lines = vec![built_in_help()];
+        let commands = self.listed().into_iter().map(|command| {
+            let source = command.source.unwrap_or(Source::Builtin.as_str());
+            let line = format!("{} {}", command.name, command.arguments);
+            format!("{}: {} ({source})", line.trim_end(), command.about)
+        });
+        commands.chain(self.setup_lines()).collect()
+    }
+
+    /// What the configuration and the command files add to the help, one line for each.
+    #[must_use]
+    pub(crate) fn setup_lines(&self) -> Vec<String> {
+        let catalog: Vec<&str> = all().iter().map(AbilityDefinition::name).collect();
+        let mut lines = vec![format!("Abilities: {}", catalog.join(", "))];
         let names: std::collections::BTreeSet<_> = all()
             .iter()
             .map(|ability| ability.name().to_owned())
@@ -546,22 +642,6 @@ impl UserCommands {
         }
         for (name, mode) in &self.modes {
             lines.push(format!("/mode {name} <task> ({:?})", mode.base));
-        }
-        let runnable = self
-            .named
-            .iter()
-            .filter_map(|(name, lookup)| lookup.as_ref().ok().map(|command| (name, command)));
-        for (name, command) in runnable {
-            let hint = command
-                .def
-                .argument_hint
-                .as_deref()
-                .map_or_else(String::new, |hint| format!(" {}", sanitize(hint).0));
-            lines.push(format!(
-                "{SLASH}{name}{hint}: {} ({})",
-                sanitize(&command.def.description).0,
-                command.source.as_str()
-            ));
         }
         let waiting = self.named.iter().filter_map(|(name, lookup)| match lookup {
             Err(CommandLookupError::Pending { reason, .. }) => Some((name, reason)),
@@ -978,7 +1058,7 @@ mod tests {
     #[test]
     fn every_built_in_is_in_help_and_parses_as_a_command() {
         let help = UserCommands::default().help_lines().join("\n");
-        for name in COMMANDS {
+        for BuiltIn { name, .. } in COMMANDS {
             // Arrange / Act
             let line = if name == "ability" {
                 format!("{SLASH}{name} review x")

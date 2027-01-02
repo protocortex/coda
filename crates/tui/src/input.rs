@@ -119,6 +119,9 @@ impl Input {
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if key.modifiers.contains(KeyModifiers::SUPER) {
+            return None;
+        }
         match key.code {
             KeyCode::Enter if alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.insert("\n");
@@ -147,10 +150,12 @@ impl Input {
     fn control(&mut self, ch: char) {
         match ch {
             'a' => self.cursor = self.row_bounds().0,
+            'e' => self.cursor = self.row_bounds().1,
             'b' => self.cursor = self.previous_boundary(),
             'f' => self.cursor = self.next_boundary(),
             'w' => self.delete_word_back(),
             'u' => self.delete_to_line_start(),
+            'k' => self.delete_to_line_end(),
             _ => {}
         }
     }
@@ -260,6 +265,13 @@ impl Input {
         let start = self.line_start();
         self.text.replace_range(start..self.cursor, "");
         self.cursor = start;
+        self.recall = None;
+    }
+
+    fn delete_to_line_end(&mut self) {
+        let rest = &self.text[self.cursor..];
+        let end = self.cursor + rest.find('\n').unwrap_or(rest.len());
+        self.text.replace_range(self.cursor..end, "");
         self.recall = None;
     }
 
@@ -550,6 +562,39 @@ mod tests {
 
         // Assert
         assert_eq!(after_one, "a");
+        assert_eq!(input.text(), "");
+    }
+
+    #[test]
+    fn control_e_goes_to_the_end_of_the_line_and_control_k_deletes_up_to_it() {
+        // Arrange
+        let mut input = Input::new();
+        type_text(&mut input, "one two");
+        input.handle_key(with(KeyCode::Home, KeyModifiers::NONE));
+
+        // Act
+        input.handle_key(with(KeyCode::Char('e'), KeyModifiers::CONTROL));
+        input.handle_key(press(KeyCode::Char('!')));
+        let at_end = input.text().to_owned();
+        for _ in 0..5 {
+            input.handle_key(press(KeyCode::Left));
+        }
+        input.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+
+        // Assert
+        assert_eq!(at_end, "one two!");
+        assert_eq!(input.text(), "one");
+    }
+
+    #[test]
+    fn a_chord_with_command_types_nothing() {
+        // Arrange
+        let mut input = Input::new();
+
+        // Act
+        input.handle_key(with(KeyCode::Char('v'), KeyModifiers::SUPER));
+
+        // Assert
         assert_eq!(input.text(), "");
     }
 

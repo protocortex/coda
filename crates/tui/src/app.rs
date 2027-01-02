@@ -32,14 +32,17 @@ use crate::clipboard::{Clipboard, Copied};
 use crate::commands::{self, Command, CommandError, Resolved, UserCommands};
 use crate::completion;
 use crate::diffview::{self, DiffView};
+use crate::help::{self, Help};
 use crate::input::{Input, Stashed};
+use crate::menu::{self, Menu};
 use crate::notify;
+use crate::palette::{self, Choice, Palette};
 use crate::paste;
 use crate::permission::{Overlay, PermissionPrompt, sanitize_line};
 use crate::picker::{self, Picker};
 use crate::repo;
 use crate::sessions::LinkCommand;
-use crate::shortcuts::ctrl;
+use crate::shortcuts::{self, Action, ctrl};
 use crate::status::{Status, mode_name};
 use crate::theme::{self, PALETTE};
 use crate::todos;
@@ -60,18 +63,17 @@ const BADGE: &str = " AE ";
 const NAME: &str = "Coda";
 const PROMPT_TITLE: &str = "Message";
 const BRANCH_MARK: &str = "ϓ";
-const KEYS: [(&str, &str); 5] = [
-    ("/help", "commands"),
+const KEYS: [(&str, &str); 4] = [
+    ("/", "commands"),
     ("@", "files"),
-    (ctrl!("K"), "sessions"),
-    (ctrl!("O"), "details"),
-    (ctrl!("D"), "quit"),
+    (ctrl!("R"), "sessions"),
+    ("?", "help"),
 ];
 const FIRST_STEPS: [(&str, &str); 4] = [
-    ("/help", "See every command"),
+    (ctrl!("P"), "Find a command"),
+    (ctrl!("R"), "Go back to an earlier session"),
     ("@", "Add a file to your message"),
-    (ctrl!("K"), "Go back to an earlier session"),
-    ("/theme", "Change the colors"),
+    ("?", "See every key and command"),
 ];
 /// The least blank cells between the two ends of a line.
 const END_GAP: usize = 2;
@@ -200,6 +202,9 @@ pub struct App {
     chat: Chat,
     input: Input,
     /// The session picker, while it is open.
+    palette: Option<Palette>,
+    help: Option<Help>,
+    menu: Menu,
     picker: Option<Picker>,
     /// The diff of the last turn, while it is open.
     diff_view: Option<DiffView>,
@@ -257,6 +262,9 @@ impl App {
             connection: ConnectionState::Connecting,
             chat,
             input: Input::new(),
+            palette: None,
+            help: None,
+            menu: Menu::default(),
             picker: None,
             diff_view: None,
             session: None,
@@ -537,6 +545,7 @@ impl App {
         let added = self.chat.added();
         self.chat.clear_selection();
         self.dispatch_key(key, now);
+        self.refresh_menu();
         if self.chat.added() != added {
             self.chat.follow();
         }
@@ -556,7 +565,7 @@ impl App {
         if self.overlay.is_active() {
             return;
         }
-        if self.diff_view.is_some() || self.picker.is_some() {
+        if self.diff_view.is_some() || self.window_is_open() {
             self.turn_wheel(mouse.kind, now);
             return;
         }
@@ -630,7 +639,20 @@ impl App {
             if view.handle_key(key) == diffview::Action::Close {
                 self.diff_view = None;
             }
-        } else if ctrl && key.code == KeyCode::Char('k') {
+        } else if let Some(open) = self.help.as_mut() {
+            if open.handle_key(key) == help::Outcome::Close {
+                self.help = None;
+            }
+        } else if let Some(open) = self.palette.as_mut() {
+            match open.handle_key(key) {
+                palette::Outcome::Open => {}
+                palette::Outcome::Close => self.palette = None,
+                palette::Outcome::Chosen(choice) => {
+                    self.palette = None;
+                    self.choose(choice);
+                }
+            }
+        } else if shortcuts::action(&key) == Some(Action::Sessions) {
             self.toggle_picker();
         } else if let Some(open) = self.picker.as_mut() {
             match open.handle_key(key) {
@@ -641,17 +663,11 @@ impl App {
                     self.send(LinkCommand::Resume(id));
                 }
             }
-        } else if ctrl && key.code == KeyCode::Char('d') {
-            let lost = matches!(self.connection, ConnectionState::Disconnected(_));
-            if lost || self.input.text().is_empty() {
-                self.quit = true;
-            }
-        } else if ctrl && key.code == KeyCode::Char('o') {
-            self.chat.toggle_work();
-        } else if ctrl && key.code == KeyCode::Char('e') {
-            self.chat.toggle_error();
-        } else if ctrl && key.code == KeyCode::Char('s') {
-            self.stash_prompt();
+        } else if let Some(action) = shortcuts::action(&key) {
+            self.act(action);
+        } else if self.input.text().is_empty() && asks_for_help(key) {
+            self.open_help();
+        } else if self.menu.is_open() && self.handle_menu_key(key) {
         } else if key.code == KeyCode::Esc {
             if self.input.discard() {
                 self.chat.push_notice(CLEARED.to_owned());
@@ -659,6 +675,60 @@ impl App {
         } else {
             self.handle_prompt_key(key);
         }
+    }
+
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Palette => self.palette = Some(Palette::new(self.user_commands.listed())),
+            Action::Sessions => self.toggle_picker(),
+            Action::Diff => self.run_command(Command::Diff),
+            Action::Details => self.chat.toggle_details(),
+            Action::Stash => self.stash_prompt(),
+            Action::Quit => {
+                let lost = matches!(self.connection, ConnectionState::Disconnected(_));
+                if lost || self.input.text().is_empty() {
+                    self.quit = true;
+                }
+            }
+        }
+    }
+
+    /// Runs a command of a list, or writes it in the prompt when it needs more.
+    fn choose(&mut self, choice: Choice) {
+        match choice {
+            Choice::Run(line) => self.submit(&line),
+            Choice::Complete(text) => {
+                self.input.clear();
+                self.input.insert(&text);
+            }
+            Choice::Act(action) => self.act(action),
+        }
+    }
+
+    /// Gives a key to the list of commands over the prompt. Returns whether the
+    /// list used it.
+    fn handle_menu_key(&mut self, key: KeyEvent) -> bool {
+        match self.menu.handle_key(key) {
+            menu::Outcome::Ignored => return false,
+            menu::Outcome::Used => {}
+            menu::Outcome::Chosen(choice) => {
+                self.input.clear();
+                self.choose(choice);
+                self.refresh_menu();
+            }
+        }
+        true
+    }
+
+    /// Lists the commands that start with what the prompt holds.
+    fn refresh_menu(&mut self) {
+        self.menu
+            .refresh(self.input.text(), || self.user_commands.listed());
+    }
+
+    fn open_help(&mut self) {
+        let commands = &self.user_commands;
+        self.help = Some(Help::new(commands.listed(), commands.setup_lines()));
     }
 
     /// Denies pending prompts and cancels the running turn. Idle, the first
@@ -851,12 +921,6 @@ impl App {
         }
     }
 
-    fn show_help(&mut self) {
-        for line in self.user_commands.help_lines() {
-            self.chat.push_notice(line);
-        }
-    }
-
     fn run_ability(&mut self, name: &str, task: &str) {
         let Some(target) = self.user_commands.ability_target(name) else {
             let available = all()
@@ -1024,7 +1088,7 @@ impl App {
                 return;
             }
             Command::Help => {
-                self.show_help();
+                self.open_help();
                 return;
             }
             Command::Abilities(name) => {
@@ -1102,6 +1166,11 @@ impl App {
     }
 
     /// Closes the picker, or asks the daemon for the sessions to open it on.
+    /// Whether a window that takes the keys floats over the transcript.
+    fn window_is_open(&self) -> bool {
+        self.picker.is_some() || self.palette.is_some() || self.help.is_some()
+    }
+
     fn toggle_picker(&mut self) {
         if self.picker.take().is_none() {
             self.send(LinkCommand::ListSessions);
@@ -1111,13 +1180,14 @@ impl App {
     pub fn handle_paste(&mut self, pasted: &str) {
         let added = self.chat.added();
         self.take_paste(pasted);
+        self.refresh_menu();
         if self.chat.added() != added {
             self.chat.follow();
         }
     }
 
     fn take_paste(&mut self, pasted: &str) {
-        if self.picker.is_some() || self.diff_view.is_some() {
+        if self.window_is_open() || self.diff_view.is_some() {
             return;
         }
         self.idle_ctrl_c_at = None;
@@ -1218,13 +1288,24 @@ impl App {
         };
         let space = u16::from(screen.height >= MIN_ROOMY_ROWS);
         let live_space = if live.is_some() { space } else { 0 };
-        let [title, body, _, todo_row, live_row, _, prompt, bottom] = Layout::vertical([
+        let [
+            title,
+            body,
+            _,
+            todo_row,
+            live_row,
+            _,
+            menu_row,
+            prompt,
+            bottom,
+        ] = Layout::vertical([
             Constraint::Length(u16::from(framed)),
             Constraint::Min(1),
             Constraint::Length(space),
             Constraint::Length(todo_rows),
             Constraint::Length(u16::from(live.is_some())),
             Constraint::Length(live_space),
+            Constraint::Length(self.menu.rows(screen.height)),
             Constraint::Length(self.input.rows(prompt_width) + frame_rows),
             Constraint::Length(1),
         ])
@@ -1245,12 +1326,21 @@ impl App {
         self.input.render(
             frame,
             input,
-            !self.overlay.is_active() && self.picker.is_none(),
+            !self.overlay.is_active() && !self.window_is_open(),
         );
+        self.menu.render(frame, menu_row, INSET);
         self.render_bottom(frame, bottom, now, framed);
         self.overlay.render(frame, frame.area());
         if let Some(open) = self.picker.as_ref().filter(|_| !self.overlay.is_active()) {
             open.render(frame, frame.area());
+        }
+        if !self.overlay.is_active() {
+            if let Some(open) = &self.palette {
+                open.render(frame, frame.area());
+            }
+            if let Some(open) = &self.help {
+                open.render(frame, frame.area());
+            }
         }
         if let Some(view) = self
             .diff_view
@@ -1418,6 +1508,11 @@ fn inset(area: Rect) -> Rect {
         width: area.width.saturating_sub(INSET),
         ..area
     }
+}
+
+fn asks_for_help(key: KeyEvent) -> bool {
+    let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
+    plain && matches!(key.code, KeyCode::Char('?') | KeyCode::F(1))
 }
 
 /// As many of the keys as fit, the most useful first.
@@ -1590,7 +1685,7 @@ mod tests {
 
         // Assert
         let screen = screen(&app);
-        assert!(screen.contains("/help commands"), "{screen}");
+        assert!(screen.contains("/ commands"), "{screen}");
         assert!(!screen.contains("Connecting"), "{screen}");
     }
 
@@ -2215,12 +2310,12 @@ mod tests {
     }
 
     #[test]
-    fn control_k_asks_for_the_sessions_and_closes_the_picker_when_it_is_open() {
+    fn control_r_asks_for_the_sessions_and_closes_the_picker_when_it_is_open() {
         // Arrange
         let (mut app, mut commands) = linked();
 
         // Act
-        app.handle_key(key_with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        app.handle_key(key_with(KeyCode::Char('r'), KeyModifiers::CONTROL));
         let asked = sent(&mut commands);
         app.handle_event(LinkEvent::Sessions(vec![listed(
             "s-7",
@@ -2228,7 +2323,7 @@ mod tests {
             SessionAttention::None,
         )]));
         let open = tall_screen(&app);
-        app.handle_key(key_with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        app.handle_key(key_with(KeyCode::Char('r'), KeyModifiers::CONTROL));
         let closed = tall_screen(&app);
 
         // Assert
@@ -2999,7 +3094,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_e_expands_the_newest_error() {
+    fn ctrl_o_expands_the_newest_error() {
         // Arrange
         let (mut app, _commands) = linked();
         app.handle_event(LinkEvent::Notice(
@@ -3008,7 +3103,7 @@ mod tests {
 
         // Act
         app.handle_key(key(
-            KeyCode::Char('e'),
+            KeyCode::Char('o'),
             KeyModifiers::CONTROL,
             KeyEventKind::Press,
         ));
@@ -3019,6 +3114,92 @@ mod tests {
             shown.contains(r#"{"error":{"message":"overloaded"}}"#),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn control_p_finds_a_command_and_enter_runs_it() {
+        // Arrange
+        let (mut app, mut commands) = linked();
+
+        // Act
+        app.handle_key(key_with(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        type_line(&mut app, "earlier session");
+
+        // Assert
+        assert_eq!(sent(&mut commands), [LinkCommand::ListSessions]);
+        assert!(!app.window_is_open());
+    }
+
+    #[test]
+    fn a_command_that_needs_more_lands_in_the_prompt() {
+        // Arrange
+        let (mut app, mut commands) = linked();
+
+        // Act
+        app.handle_key(key_with(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        type_line(&mut app, "model");
+
+        // Assert
+        assert_eq!(app.input.text(), "/model ");
+        assert_eq!(sent(&mut commands), []);
+    }
+
+    #[test]
+    fn a_question_mark_opens_the_help_only_while_the_prompt_is_empty() {
+        // Arrange
+        let (mut app, _commands) = linked();
+        let (mut writing, _link) = linked();
+
+        // Act
+        app.handle_key(press(KeyCode::Char('?')));
+        type_line_keys(&mut writing, "why?");
+
+        // Assert
+        assert!(app.help.is_some());
+        assert!(writing.help.is_none());
+        assert_eq!(writing.input.text(), "why?");
+    }
+
+    #[test]
+    fn a_slash_lists_commands_over_the_prompt_and_enter_runs_the_chosen_one() {
+        // Arrange
+        let (mut app, mut commands) = linked();
+        type_line_keys(&mut app, "/se");
+
+        // Act
+        let listed = tall_screen(&app);
+        app.handle_key(press(KeyCode::Enter));
+
+        // Assert
+        assert!(listed.contains("/sessions"), "{listed}");
+        assert_eq!(sent(&mut commands), [LinkCommand::ListSessions]);
+        assert_eq!(app.input.text(), "");
+    }
+
+    #[test]
+    fn a_paste_does_not_reach_the_prompt_behind_the_palette() {
+        // Arrange
+        let (mut app, _commands) = linked();
+        app.handle_key(key_with(KeyCode::Char('p'), KeyModifiers::CONTROL));
+
+        // Act
+        app.handle_paste("hidden");
+
+        // Assert
+        assert_eq!(app.input.text(), "");
+    }
+
+    #[test]
+    fn a_shortcut_still_works_while_the_slash_list_is_open() {
+        // Arrange
+        let (mut app, _commands) = linked();
+        type_line_keys(&mut app, "/");
+
+        // Act
+        app.handle_key(key_with(KeyCode::Char('p'), KeyModifiers::CONTROL));
+
+        // Assert
+        assert!(app.palette.is_some());
     }
 
     #[test]
