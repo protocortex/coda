@@ -10,7 +10,6 @@ pub mod commands;
 pub mod diffview;
 pub mod errors;
 mod help;
-pub mod input;
 pub mod limits;
 pub mod logs;
 mod menu;
@@ -22,7 +21,6 @@ mod repo;
 pub mod sessions;
 mod shortcuts;
 pub mod status;
-pub mod terminal;
 mod theme;
 pub mod tmux;
 mod tmux_setup;
@@ -38,6 +36,9 @@ use std::time::Duration;
 
 pub use aekit::clipboard::Clipboard;
 use aekit::clipboard::Copied;
+use aekit::tui::terminal::{
+    AnsiMode, FrameWriter, SystemRawMode, TerminalGuard, TerminalMode, install_panic_hook,
+};
 use coda_config::timing::Timing;
 use coda_config::tui::NotifyMode;
 use crossterm::event::{self, Event, KeyEvent, MouseEvent};
@@ -52,9 +53,6 @@ use app::{App, LinkEvent};
 use commands::UserCommands;
 use logs::LogBuffer;
 use sessions::{LinkCommand, LinkConfig, run_link};
-use terminal::{
-    AnsiMode, FrameWriter, SystemRawMode, TerminalGuard, install_panic_hook, restore_stdout,
-};
 use tmux::Tmux;
 
 const KEY_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -365,13 +363,22 @@ pub async fn run(
 ) -> Result<(), TuiError> {
     let shutdown = termination()?;
     let logs = LogBuffer::default();
-    let in_tmux = startup.tmux.is_some();
+    let exit = if startup.tmux.is_some() {
+        tmux::DISABLE_KEYS
+    } else {
+        ""
+    };
     let mode = AnsiMode::new(io::stdout(), SystemRawMode)
         .with_mouse(startup.mouse)
-        .with_tmux(in_tmux);
+        .with_exit(exit);
     let key_flags = mode.key_flags();
     let guard = TerminalGuard::new(mode)?;
-    install_panic_hook(move || restore_stdout(&key_flags, in_tmux));
+    install_panic_hook(move || {
+        // A panic is already under way, so a failure here has nowhere to go.
+        let _ = AnsiMode::with_key_flags(io::stdout(), SystemRawMode, key_flags.clone())
+            .with_exit(exit)
+            .leave();
+    });
     let terminal = Terminal::new(CrosstermBackend::new(FrameWriter::new(io::stdout())))?;
     let session = run_session(
         terminal,

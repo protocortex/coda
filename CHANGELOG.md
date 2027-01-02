@@ -134,6 +134,7 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Changed
 
+- A session title that is too long ends with `~` in the sessions window, where it ended with `...`. The use that a plan limit is heading for is rounded to the nearest percent.
 - The title of the `/diff` view is drawn like the title of the other windows.
 - Shift+Enter works inside tmux 3.5 or newer. `/tmux` shows the settings tmux needs and, after you agree, loads them and adds one line to your tmux config. A config that is a link stays as it is. `coda tmux` prints the settings, and `tmux = false` under `[tui]` turns this off.
 - New keys in the terminal UI. Ctrl+P opens a palette that finds any command and shows its shortcut, `/` lists the commands over the prompt as you type, and `?` on an empty prompt (or `/help`) opens a help window. Ctrl+R opens the sessions, which Ctrl+K did before. Ctrl+O expands the newest error as well as the newest group of tool calls, which Ctrl+E did before. Ctrl+G opens the diff of the last turn. Ctrl+E and Ctrl+K now go to and delete to the end of the line, as in a shell. In a terminal that passes the Command key on, it works like Ctrl for these shortcuts, except for quitting.

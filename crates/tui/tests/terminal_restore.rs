@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use aekit::tui::terminal::{AnsiMode, RawMode, TerminalGuard};
 use coda_tui::app::App;
-use coda_tui::terminal::{AnsiMode, RawMode, TerminalGuard};
 use coda_tui::{KeySource, UserInput, drive};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use ratatui::backend::CrosstermBackend;

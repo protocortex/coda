@@ -9,43 +9,19 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use aekit::pace::{self, Pace};
 use coda_protocol::events::{Event, RateLimitWindow};
 
 use crate::errors::long_duration;
 
 const BASIS_POINTS_PER_PERCENT: u32 = 100;
 const FULL_PERCENT: u32 = 100;
-/// A window is on pace while its use is within this many points of the share of time gone.
-const PACE_TOLERANCE_POINTS: i64 = 5;
-/// A forecast needs this share of the window behind it: one part in so many.
-const MIN_ELAPSED_SHARE: u64 = 20;
 const FIVE_HOUR: &str = "five_hour";
 const SEVEN_DAY: &str = "seven_day";
 const MONTHLY: &str = "monthly";
 const FIVE_HOUR_SECONDS: u64 = 5 * 3_600;
 const SEVEN_DAY_SECONDS: u64 = 7 * 86_400;
 const MONTH_SECONDS: u64 = 30 * 86_400;
-
-/// How a window's use compares with the time that has gone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pace {
-    /// More than five points above the share of the window that has passed.
-    Ahead,
-    /// Within five points of it.
-    OnPace,
-    /// More than five points below it.
-    Under,
-}
-
-impl Pace {
-    fn text(self) -> &'static str {
-        match self {
-            Self::Ahead => "ahead",
-            Self::OnPace => "on pace",
-            Self::Under => "under",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Window {
@@ -67,25 +43,22 @@ pub struct Forecast {
 
 impl Forecast {
     fn new(name: &str, window: &Window, now: u64) -> Self {
-        let used = u64::from(window.used_bps);
-        let full = u64::from(FULL_PERCENT * BASIS_POINTS_PER_PERCENT);
         let left = window.resets_at.map(|at| at.saturating_sub(now));
-        let elapsed = window_seconds(name)
-            .zip(left)
-            .map(|(length, left)| (length, length.saturating_sub(left)))
-            .filter(|(length, elapsed)| *elapsed >= length / MIN_ELAPSED_SHARE);
-        let at_reset = elapsed.map(|(length, elapsed)| used * length / elapsed);
-        let full_in = elapsed
-            .filter(|_| used > 0 && used < full && at_reset.is_some_and(|share| share > full))
-            .map(|(_, elapsed)| (full - used) * elapsed / used);
-        let text = |seconds| long_duration(Duration::from_secs(seconds));
+        let heading = window_seconds(name).zip(left).and_then(|(length, left)| {
+            pace::Forecast::of(
+                fraction(window.used_bps),
+                Duration::from_secs(length),
+                Duration::from_secs(left),
+            )
+        });
         Self {
             label: label(name),
             used_percent: window.used_bps.div_ceil(BASIS_POINTS_PER_PERCENT),
-            percent_at_reset: at_reset
-                .and_then(|share| u32::try_from(share / u64::from(BASIS_POINTS_PER_PERCENT)).ok()),
-            resets_in: left.map(text),
-            full_in: full_in.map(text),
+            percent_at_reset: heading.map(|heading| whole_percent(heading.at_reset)),
+            resets_in: left.map(|left| long_duration(Duration::from_secs(left))),
+            full_in: heading
+                .and_then(|heading| heading.full_in)
+                .map(long_duration),
         }
     }
 }
@@ -195,16 +168,21 @@ fn window_seconds(name: &str) -> Option<u64> {
 pub fn pace(name: &str, used_bps: u32, resets_at: u64, now: u64) -> Option<Pace> {
     let length = window_seconds(name)?;
     let left = resets_at.saturating_sub(now).min(length);
-    let elapsed_percent = i64::try_from((length - left) * u64::from(FULL_PERCENT) / length).ok()?;
-    let used_percent = i64::from(used_bps / BASIS_POINTS_PER_PERCENT);
-    let gap = used_percent - elapsed_percent;
-    Some(if gap > PACE_TOLERANCE_POINTS {
-        Pace::Ahead
-    } else if gap < -PACE_TOLERANCE_POINTS {
-        Pace::Under
-    } else {
-        Pace::OnPace
-    })
+    let elapsed = Duration::from_secs(length - left).div_duration_f64(Duration::from_secs(length));
+    Some(Pace::of(fraction(used_bps), elapsed))
+}
+
+fn fraction(bps: u32) -> f64 {
+    f64::from(bps) / f64::from(FULL_PERCENT * BASIS_POINTS_PER_PERCENT)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a share is positive, and the cast keeps the largest number for a huge one"
+)]
+fn whole_percent(share: f64) -> u32 {
+    (share * f64::from(FULL_PERCENT)).round() as u32
 }
 
 #[cfg(test)]
