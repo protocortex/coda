@@ -160,6 +160,8 @@ mod tests {
             model: "m".to_owned(),
             max_tokens: LIMIT,
             thinking_budget_tokens: None,
+            effort: None,
+            binds_thinking: false,
             system: String::new(),
             tools: Vec::new(),
         };

@@ -325,6 +325,8 @@ fn settings() -> RequestSettings {
         model: "test-model".to_owned(),
         max_tokens: 64,
         thinking_budget_tokens: None,
+        effort: None,
+        binds_thinking: false,
         system: "be brief".to_owned(),
         tools: vec![
             ToolSchema {
@@ -392,6 +394,7 @@ fn usage_and_stop(reason: StopReason) -> [ModelEvent; 2] {
         ModelEvent::Usage(Usage {
             input_tokens: 3,
             output_tokens: 2,
+            ..Usage::default()
         }),
         ModelEvent::Stop { reason },
     ]
@@ -707,8 +710,8 @@ async fn a_slow_but_alive_stream_is_not_aborted() {
 
 #[tokio::test]
 async fn max_output_tokens_reaches_the_body_the_registry_sends() {
-    // Arrange: an empty section keeps the built-in limit.
-    let cases = [("", 8192), ("max_output_tokens = 2048\n", 2048)];
+    // Arrange: an empty section keeps the limit of the default model.
+    let cases = [("", 128_000), ("max_output_tokens = 2048\n", 2048)];
     for (keys, limit) in cases {
         let mock = start(vec![sse(&text_stream(&["ok"]))]);
         let text = format!(
@@ -746,7 +749,10 @@ async fn the_request_carries_cache_breakpoints_and_the_key_header() {
     assert_eq!(sent.header("x-api-key"), Some(SECRET));
     assert!(sent.header("anthropic-version").is_some());
     assert_eq!(sent.body["stream"], true);
-    assert_eq!(sent.body["messages"][0]["content"], "hello");
+    let prompt = &sent.body["messages"][0]["content"][0];
+    assert_eq!(prompt["text"], "hello");
+    assert_eq!(prompt["cache_control"]["type"], "ephemeral");
+    assert_eq!(sent.header("anthropic-beta"), None);
     assert_eq!(sent.body["system"][0]["cache_control"]["type"], "ephemeral");
     assert_eq!(sent.body["tools"][0]["name"], "read");
     assert!(sent.body["tools"][0].get("cache_control").is_none());
@@ -1033,5 +1039,36 @@ async fn bearer_credentials_replace_the_anthropic_key_header() {
     assert_eq!(
         requests[0].header("authorization"),
         Some(format!("Bearer {SECRET}").as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_model_that_binds_thinking_gets_the_beta_header_its_setting_needs() {
+    // Arrange
+    let mock = start(vec![sse(&text_stream(&["ok"]))]);
+    let mut settings = settings();
+    settings.binds_thinking = true;
+    let options = AnthropicOptions {
+        settings,
+        ..options(&mock)
+    };
+    let provider = AnthropicProvider::new(
+        options,
+        KEY_ENV,
+        secret_env,
+        RecordingSleeper::default(),
+        DrivenClock::new(),
+    )
+    .expect("provider");
+
+    // Act
+    let collected = collect(&provider, request(), WAIT).await;
+
+    // Assert
+    assert_eq!(collected.error, None);
+    let requests = mock.requests.lock().expect("lock");
+    assert_eq!(
+        requests[0].header("anthropic-beta"),
+        Some("thinking-binding-controls-2026-08-01")
     );
 }

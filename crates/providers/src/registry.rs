@@ -289,15 +289,7 @@ impl ModelRegistry {
             .get(key)
             .filter(|section| section.enabled)
             .ok_or(RegistryError::Disabled(key))?;
-        let settings = RequestSettings {
-            model: target.model.clone(),
-            max_tokens: section
-                .max_output_tokens
-                .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
-            system: String::new(),
-            tools: Vec::new(),
-            thinking_budget_tokens: section.thinking_budget_tokens,
-        };
+        let settings = request_settings(section, target);
         if target.backend == BackendKind::Anthropic {
             let options = AnthropicOptions {
                 base_url: section
@@ -335,12 +327,34 @@ impl ModelRegistry {
     }
 }
 
+/// The parts of a request that the section and the model decide.
+fn request_settings(section: &ProviderConfig, target: &ModelTarget) -> RequestSettings {
+    let is_anthropic = target.backend == BackendKind::Anthropic;
+    let default_output = if is_anthropic {
+        models::max_output_tokens(&target.model)
+    } else {
+        DEFAULT_MAX_OUTPUT_TOKENS
+    };
+    RequestSettings {
+        model: target.model.clone(),
+        max_tokens: section.max_output_tokens.unwrap_or(default_output),
+        system: String::new(),
+        tools: Vec::new(),
+        thinking_budget_tokens: section.thinking_budget_tokens,
+        effort: section.effort,
+        binds_thinking: is_anthropic && models::binds_thinking(&target.model),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use coda_config::config::Config;
     use coda_protocol::types::BackendKind;
 
-    use super::{ModelRegistry, ModelTarget, RegistryError};
+    use super::{
+        DEFAULT_MAX_OUTPUT_TOKENS, ModelRegistry, ModelTarget, ProviderConfig, RegistryError,
+        request_settings,
+    };
 
     const CONFIG: &str = r#"
 [providers.anthropic]
@@ -416,6 +430,7 @@ model = "m"
         // Arrange
         let registry = registry(CONFIG);
         let cases = [
+            ("claude-opus-5-6", Some(200_000)),
             ("claude-sonnet-5-5", Some(200_000)),
             ("claude-sonnet-4-5", Some(200_000)),
             ("gpt-4o", Some(128_000)),
@@ -429,6 +444,46 @@ model = "m"
             // Assert
             assert_eq!(window, expected, "{model}");
         }
+    }
+
+    #[test]
+    fn a_claude_request_is_shaped_by_what_the_model_supports() {
+        // Arrange
+        let section = |text: &str| {
+            let text = format!("[providers.anthropic]\nenabled = true\n{text}");
+            Config::from_toml_str(&text).unwrap().config.providers["anthropic"].clone()
+        };
+        let cases = [
+            ("", "claude-opus-5-6", (128_000, true)),
+            ("", "claude-opus-4-8", (128_000, false)),
+            ("", "claude-sonnet-4-5", (8192, false)),
+            ("", "gateway-model", (8192, false)),
+            ("max_output_tokens = 4096", "claude-opus-5-6", (4096, true)),
+        ];
+
+        for (text, model, expected) in cases {
+            // Act
+            let settings = request_settings(&section(text), &target(BackendKind::Anthropic, model));
+
+            // Assert
+            assert_eq!(
+                (settings.max_tokens, settings.binds_thinking),
+                expected,
+                "{model}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_openai_compatible_server_keeps_the_small_output_limit_for_a_claude_model() {
+        // Arrange
+        let target = target(BackendKind::OpenaiCompat, "claude-opus-5-6");
+
+        // Act
+        let settings = request_settings(&ProviderConfig::default(), &target);
+
+        // Assert
+        assert_eq!(settings.max_tokens, DEFAULT_MAX_OUTPUT_TOKENS);
     }
 
     #[test]

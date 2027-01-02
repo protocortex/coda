@@ -5,6 +5,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use coda_config::config::EffortLevel;
 use coda_providers::anthropic::events::EventMapper;
 use coda_providers::anthropic::request::{RequestSettings, ToolSchema, build_body};
 use coda_providers::anthropic::sse::{MAX_EVENT_BYTES, SseError, SseParser};
@@ -69,6 +70,8 @@ fn settings(system: &str, tools: Vec<ToolSchema>) -> RequestSettings {
         model: "test-model".to_owned(),
         max_tokens: 64,
         thinking_budget_tokens: None,
+        effort: None,
+        binds_thinking: false,
         system: system.to_owned(),
         tools,
     }
@@ -80,6 +83,11 @@ fn tool(name: &str) -> ToolSchema {
         description: "d".to_owned(),
         input_schema: json!({"type": "object"}),
     }
+}
+
+/// A text block that ends a cached part of the request.
+fn cached_text(text: &str) -> serde_json::Value {
+    json!({"type": "text", "text": text, "cache_control": {"type": "ephemeral"}})
 }
 
 #[test]
@@ -193,7 +201,9 @@ fn text_stream_maps_to_deltas_usage_and_stop() {
             },
             ModelEvent::Usage(Usage {
                 input_tokens: 17,
-                output_tokens: 7
+                output_tokens: 7,
+                cache_read_tokens: 2,
+                cache_write_tokens: 5,
             }),
             ModelEvent::Stop {
                 reason: StopReason::EndTurn
@@ -368,7 +378,7 @@ fn request_body_marks_the_system_block_and_last_tool_for_caching() {
     assert_eq!(body["tools"][1]["input_schema"], json!({"type": "object"}));
     assert_eq!(
         body["messages"],
-        json!([{"role": "user", "content": "hello"}])
+        json!([{"role": "user", "content": [cached_text("hello")]}])
     );
 }
 
@@ -693,7 +703,7 @@ fn request_body_encodes_tool_history_with_results_in_one_user_message() {
     assert_eq!(
         body["messages"],
         json!([
-            {"role": "user", "content": "list files"},
+            {"role": "user", "content": [cached_text("list files")]},
             {"role": "assistant", "content": [
                 {"type": "text", "text": "looking"},
                 {"type": "tool_use", "id": "t1", "name": "ls", "input": {"path": "."}},
@@ -701,7 +711,8 @@ fn request_body_encodes_tool_history_with_results_in_one_user_message() {
             ]},
             {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": "t1", "content": "a b"},
-                {"type": "tool_result", "tool_use_id": "t2", "content": "denied", "is_error": true},
+                {"type": "tool_result", "tool_use_id": "t2", "content": "denied", "is_error": true,
+                    "cache_control": {"type": "ephemeral"}},
             ]},
         ])
     );
@@ -750,8 +761,18 @@ fn request_prefix_overrides_provider_settings_and_sorts_tools() {
 }
 
 #[test]
-fn appending_a_message_leaves_earlier_message_bytes_unchanged() {
+fn appending_messages_changes_only_the_cache_marks_of_earlier_ones() {
     // Arrange
+    let unmarked = |message: &serde_json::Value| {
+        let mut message = message.clone();
+        for block in message["content"].as_array_mut().expect("blocks") {
+            block
+                .as_object_mut()
+                .expect("block")
+                .remove("cache_control");
+        }
+        message
+    };
     let history = tool_history();
     let shorter = ModelRequest {
         system: "s".to_owned(),
@@ -760,9 +781,9 @@ fn appending_a_message_leaves_earlier_message_bytes_unchanged() {
     };
     let mut longer = shorter.clone();
     longer.messages.push(history[3].clone());
-    longer
-        .messages
-        .push(RequestMessage::User("next".to_owned()));
+    for text in ["next", "last"] {
+        longer.messages.push(RequestMessage::User(text.to_owned()));
+    }
 
     // Act
     let before = build_body(&settings("", Vec::new()), &shorter);
@@ -771,7 +792,11 @@ fn appending_a_message_leaves_earlier_message_bytes_unchanged() {
     // Assert
     assert_eq!(before["system"], after["system"]);
     assert_eq!(before["tools"], after["tools"]);
-    assert_eq!(before["messages"][0], after["messages"][0]);
+    assert_ne!(before["messages"][0], after["messages"][0]);
+    assert_eq!(
+        unmarked(&before["messages"][0]),
+        unmarked(&after["messages"][0])
+    );
     assert_eq!(before["messages"][1]["role"], "assistant");
     assert_eq!(before["messages"][1], after["messages"][1]);
 }
@@ -819,7 +844,8 @@ fn thinking_blocks_become_reasoning_events_with_their_signature_and_never_text()
             },
             ModelEvent::Usage(Usage {
                 input_tokens: 10,
-                output_tokens: 20
+                output_tokens: 20,
+                ..Usage::default()
             }),
             ModelEvent::Stop {
                 reason: StopReason::EndTurn
@@ -897,7 +923,7 @@ fn reasoning_without_a_signature_or_without_a_reply_to_join_is_left_out() {
         body["messages"],
         json!([
             {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
-            {"role": "user", "content": "next"},
+            {"role": "user", "content": [cached_text("next")]},
         ])
     );
 }
@@ -923,7 +949,7 @@ fn a_request_without_reasoning_is_byte_identical_to_before() {
     assert_eq!(
         body["messages"],
         json!([
-            {"role": "user", "content": "go"},
+            {"role": "user", "content": [cached_text("go")]},
             {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
         ])
     );
@@ -946,4 +972,87 @@ fn the_body_asks_for_thinking_only_when_a_budget_is_set() {
         json!({"type": "enabled", "budget_tokens": 2048})
     );
     assert!(off.get("thinking").is_none(), "{off}");
+}
+
+#[test]
+fn the_two_newest_user_messages_end_a_cached_part_and_older_ones_do_not() {
+    // Arrange
+    let reply = || RequestMessage::Assistant {
+        text: "ok".to_owned(),
+        tool_calls: Vec::new(),
+    };
+    let user = |text: &str| RequestMessage::User(text.to_owned());
+    let request = ModelRequest {
+        messages: vec![user("one"), reply(), user("two"), reply(), user("three")],
+        ..ModelRequest::default()
+    };
+
+    // Act
+    let body = build_body(&settings("", Vec::new()), &request);
+
+    // Assert
+    let contents: Vec<_> = [0, 2, 4]
+        .map(|at| body["messages"][at]["content"].clone())
+        .into();
+    assert_eq!(
+        contents,
+        [
+            json!([{"type": "text", "text": "one"}]),
+            json!([cached_text("two")]),
+            json!([cached_text("three")]),
+        ]
+    );
+}
+
+#[test]
+fn the_body_carries_the_effort_only_when_it_is_set() {
+    // Arrange
+    let mut with_effort = settings("", Vec::new());
+    with_effort.effort = Some(EffortLevel::Xhigh);
+
+    // Act
+    let on = build_body(&with_effort, &request());
+    let off = build_body(&settings("", Vec::new()), &request());
+
+    // Assert
+    assert_eq!(on["output_config"], json!({"effort": "xhigh"}));
+    assert!(off.get("output_config").is_none(), "{off}");
+}
+
+#[test]
+fn a_model_that_binds_thinking_is_asked_to_drop_stale_blocks_and_gets_no_budget() {
+    // Arrange
+    let mut binding = settings("", Vec::new());
+    binding.binds_thinking = true;
+    binding.thinking_budget_tokens = Some(2048);
+
+    // Act
+    let body = build_body(&binding, &request());
+
+    // Assert
+    assert_eq!(
+        body["thinking"],
+        json!({
+            "type": "adaptive",
+            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+        })
+    );
+}
+
+#[test]
+fn a_reply_cut_off_by_the_context_window_is_reported_as_cut_off() {
+    // Arrange
+    let stream = message_start(1, 0, 0) + &message_end("model_context_window_exceeded", 9);
+
+    // Act
+    let (events, result, _) = run(&stream);
+
+    // Assert
+    assert_eq!(result, Ok(true));
+    assert_eq!(
+        events.last(),
+        Some(&ModelEvent::Stop {
+            reason: StopReason::MaxTokens
+        })
+    );
 }

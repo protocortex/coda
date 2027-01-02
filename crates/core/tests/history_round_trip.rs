@@ -430,6 +430,8 @@ async fn a_replayed_history_is_valid_for_both_wire_formats() {
         model: "m".to_owned(),
         max_tokens: 64,
         thinking_budget_tokens: None,
+        effort: None,
+        binds_thinking: false,
         system: String::new(),
         tools: Vec::new(),
     };

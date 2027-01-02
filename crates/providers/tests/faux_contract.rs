@@ -67,6 +67,7 @@ fn conforming_turn(scenario: Scenario) -> Turn {
             ModelEvent::Usage(Usage {
                 input_tokens: 3,
                 output_tokens: 2,
+                ..Usage::default()
             }),
             stop(StopReason::EndTurn),
         ]),
@@ -216,6 +217,7 @@ fn usage() -> ModelEvent {
     ModelEvent::Usage(Usage {
         input_tokens: 3,
         output_tokens: 2,
+        ..Usage::default()
     })
 }
 

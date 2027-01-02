@@ -38,8 +38,7 @@ struct ThinkingBlock {
 #[derive(Debug, Default)]
 pub struct EventMapper {
     started: bool,
-    input_tokens: u64,
-    output_tokens: u64,
+    usage: Usage,
     stop_reason: Option<StopReason>,
     tools: HashMap<u64, ToolBlock>,
     thinking: HashMap<u64, ThinkingBlock>,
@@ -59,7 +58,7 @@ fn parse_stop_reason(reason: &str) -> Result<StopReason, ProviderError> {
     match reason {
         "end_turn" | "stop_sequence" => Ok(StopReason::EndTurn),
         "tool_use" => Ok(StopReason::ToolUse),
-        "max_tokens" => Ok(StopReason::MaxTokens),
+        "max_tokens" | "model_context_window_exceeded" => Ok(StopReason::MaxTokens),
         "refusal" => Ok(StopReason::Refusal),
         "pause_turn" => Ok(StopReason::Paused),
         other => Err(fatal(format!(
@@ -105,14 +104,15 @@ impl EventMapper {
 
     fn start(&mut self, event: &Value) {
         self.started = true;
-        self.input_tokens = [
-            "input_tokens",
-            "cache_creation_input_tokens",
-            "cache_read_input_tokens",
-        ]
-        .iter()
-        .map(|field| token_count(event, &format!("/message/usage/{field}")))
-        .sum();
+        let count = |field: &str| token_count(event, &format!("/message/usage/{field}"));
+        let cache_read_tokens = count("cache_read_input_tokens");
+        let cache_write_tokens = count("cache_creation_input_tokens");
+        self.usage = Usage {
+            input_tokens: count("input_tokens") + cache_read_tokens + cache_write_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            ..Usage::default()
+        };
     }
 
     fn block_start(&mut self, event: &Value, step: &mut Step) {
@@ -218,7 +218,7 @@ impl EventMapper {
         if let Some(reason) = event.pointer("/delta/stop_reason").and_then(Value::as_str) {
             self.stop_reason = Some(parse_stop_reason(reason)?);
         }
-        self.output_tokens = token_count(event, "/usage/output_tokens");
+        self.usage.output_tokens = token_count(event, "/usage/output_tokens");
         Ok(())
     }
 
@@ -226,10 +226,7 @@ impl EventMapper {
         let reason = self
             .stop_reason
             .ok_or_else(|| fatal("Anthropic ended the message without a stop reason"))?;
-        step.events.push(ModelEvent::Usage(Usage {
-            input_tokens: self.input_tokens,
-            output_tokens: self.output_tokens,
-        }));
+        step.events.push(ModelEvent::Usage(self.usage));
         step.events.push(ModelEvent::Stop { reason });
         step.done = true;
         Ok(())

@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use coda_config::config::{Config, ProviderConfig};
+use coda_config::config::{Config, EffortLevel, ProviderConfig};
 use coda_protocol::types::BackendKind;
 
 use crate::detect::{DEFAULT_PROBE_TIMEOUT, DetectRequest, DetectedBinary, Detection, detect};
@@ -15,6 +15,8 @@ use crate::detect::{DEFAULT_PROBE_TIMEOUT, DetectRequest, DetectedBinary, Detect
 pub struct Selection {
     pub model: Option<String>,
     pub system_prompt: Option<String>,
+    /// How hard the model works; read by Claude Code sessions only.
+    pub effort: Option<EffortLevel>,
 }
 
 impl std::fmt::Debug for Selection {
@@ -34,6 +36,7 @@ impl Selection {
             system_prompt: provider
                 .and_then(|p| p.system_prompt.clone())
                 .or_else(|| config.defaults.system_prompt.clone()),
+            effort: provider.and_then(|p| p.effort),
         }
     }
 

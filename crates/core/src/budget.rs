@@ -88,6 +88,7 @@ mod tests {
         Usage {
             input_tokens: input,
             output_tokens: output,
+            ..Usage::default()
         }
     }
 

@@ -39,6 +39,9 @@ const MESSAGES_PATH: &str = "/v1/messages";
 const API_VERSION: &str = "2023-06-01";
 const KEY_HEADER: &str = "x-api-key";
 const VERSION_HEADER: &str = "anthropic-version";
+const BETA_HEADER: &str = "anthropic-beta";
+/// The beta that accepts the `block_binding` setting of a thinking request.
+const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 
 const WORDING: TransportWording = TransportWording {
     idle: "Anthropic sent nothing for longer than the idle timeout",
@@ -239,14 +242,16 @@ impl<S: Sleeper, C: Clock> Inner<S, C> {
         sender: &mpsc::Sender<StreamItem>,
     ) -> Result<(), AttemptFailure> {
         let key_header = key_header(&self.key).map_err(AttemptFailure::before_output)?;
-        let pending = self
+        let mut post = self
             .client
             .post(&self.url)
             .header(self.header, key_header)
             .header(VERSION_HEADER, API_VERSION)
-            .header(CONTENT_TYPE, "application/json")
-            .body(body.to_vec())
-            .send();
+            .header(CONTENT_TYPE, "application/json");
+        if self.settings.binds_thinking {
+            post = post.header(BETA_HEADER, THINKING_BINDING_BETA);
+        }
+        let pending = post.body(body.to_vec()).send();
         let response = self
             .watch
             .within_idle(pending)

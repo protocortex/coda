@@ -8,6 +8,7 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Added
 
+- `effort` under `[providers.anthropic]` and `[providers.claude_code]` sets how hard a Claude model works, from `low` to `max`.
 - `/theme` changes the colors of the terminal UI while it runs, and `theme` under `[tui]` sets the ones it starts with. There is a new `contrast` theme.
 - The mouse works in the terminal UI. The wheel scrolls the transcript, and a drag, double-click or triple-click selects text and copies it. Wrapped lines are copied as one line. Set `mouse = false` under `[tui]` to turn it off.
 - A button counts the messages that arrived while you read older ones, and leads back to the newest. Ctrl+Home and Ctrl+End go to the ends of the transcript.
@@ -134,6 +135,8 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Changed
 
+- Sessions on the Anthropic API now cache the conversation as well as the system prompt and tools, so each tool step no longer pays full price for the whole history.
+- The Anthropic provider asks for up to 128000 output tokens on current Claude models instead of 8192. Thinking counts toward this limit, so the old one could cut off a long turn. Set `max_output_tokens` to lower it.
 - A session title that is too long ends with `~` in the sessions window, where it ended with `...`. The use that a plan limit is heading for is rounded to the nearest percent.
 - The title of the `/diff` view is drawn like the title of the other windows.
 - Shift+Enter works inside tmux 3.5 or newer. `/tmux` shows the settings tmux needs and, after you agree, loads them and adds one line to your tmux config. A config that is a link stays as it is. `coda tmux` prints the settings, and `tmux = false` under `[tui]` turns this off.
@@ -151,6 +154,9 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Fixed
 
+- `coda usage` and the terminal UI show the cached tokens of Anthropic API sessions. They were counted as plain input before.
+- A session on a newer Claude model goes on after a compaction. The API could refuse the thinking blocks that came after the summary.
+- A reply that fills the context window of a Claude model is reported as cut off instead of ending the send with an error.
 - The terminal UI keeps what it says at its start, such as `1 definition file was skipped`. The first session cleared it from the transcript as it opened.
 - Update `rustix`, `serde_json` and `url` to releases that fix their published security advisories.
 - The terminal UI ends when its terminal window closes. It kept running at full CPU and ignored a request to stop.

@@ -842,6 +842,7 @@ async fn forced_continues_use_the_token_budget_and_stop_when_it_is_spent() {
             ModelEvent::Usage(coda_providers::model::Usage {
                 input_tokens: 500,
                 output_tokens: 100,
+                ..coda_providers::model::Usage::default()
             }),
         );
         turn
