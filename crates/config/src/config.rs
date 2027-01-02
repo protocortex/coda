@@ -186,6 +186,32 @@ impl MaxTokensField {
     }
 }
 
+/// How hard a Claude model works on a reply, from fewest tokens to most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortLevel {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl EffortLevel {
+    /// The value as it appears in `config.toml`, in a request and on the command
+    /// line of `claude`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+
 /// How much of Claude Code's own setup a `claude_code` session keeps.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -257,6 +283,9 @@ pub struct ProviderConfig {
     /// Tokens the model may spend thinking before it answers; the request asks
     /// for no thinking when unset. `anthropic` only.
     pub thinking_budget_tokens: Option<u32>,
+    /// How hard the model works; its own default when unset. `anthropic` and
+    /// `claude_code` only.
+    pub effort: Option<EffortLevel>,
     /// Request field that carries the output limit; `openai_compat` only.
     pub max_tokens_field: MaxTokensField,
     /// Whether the request asks for token usage in the stream; `openai_compat` only.
@@ -287,6 +316,7 @@ impl Default for ProviderConfig {
             persist_threads: false,
             max_output_tokens: None,
             thinking_budget_tokens: None,
+            effort: None,
             max_tokens_field: MaxTokensField::default(),
             stream_usage: true,
             text_tool_calls: false,

@@ -2030,6 +2030,8 @@ mod tests {
     const SMALL_USAGE: Usage = Usage {
         input_tokens: 1,
         output_tokens: 1,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
     };
 
     struct Fixed(PermissionDecision);
@@ -2368,6 +2370,7 @@ mod tests {
         let at_limit = Usage {
             input_tokens: 6,
             output_tokens: 4,
+            ..Usage::default()
         };
         let two_calls = tool_turn(&[("c1", "canned", "{}"), ("c2", "canned", "{}")], at_limit);
         let (mut lp, _events) = fixture.turn_loop(
@@ -2942,6 +2945,7 @@ mod tests {
         let first = Usage {
             input_tokens: 11,
             output_tokens: 7,
+            ..Usage::default()
         };
         let (mut lp, mut events) = fixture.allowing(
             vec![tool_turn(&[("c1", "canned", "{}")], first), end_turn("ok")],
@@ -2968,6 +2972,7 @@ mod tests {
         let used = Usage {
             input_tokens: 4_000,
             output_tokens: 7,
+            ..Usage::default()
         };
         let reply = stop_turn("ok", StopReason::EndTurn, used);
         let (lp, mut events) = fixture.allowing(vec![reply], canned(None));

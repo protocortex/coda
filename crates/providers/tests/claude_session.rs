@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use coda_config::config::ClaudeProfile;
+use coda_config::config::{ClaudeProfile, EffortLevel};
 use coda_protocol::events::{
     AccountBilling, Event, InterruptCause, ToolCallStatus, UsageWindowKind,
 };
@@ -1383,13 +1383,14 @@ async fn a_cancel_after_a_steer_stops_the_process_instead_of_keeping_it() {
 }
 
 #[tokio::test]
-async fn a_lean_session_uses_the_selected_model_and_one_custom_prompt() {
+async fn a_lean_session_uses_the_selected_model_effort_and_one_custom_prompt() {
     // Arrange
     let fixture = Fixture::new();
     let mut spec = fixture.spec(env(&[]));
     spec.profile = ClaudeProfile::Lean;
     spec.selection.model = Some("personal".into());
     spec.selection.system_prompt = Some("Only review".into());
+    spec.selection.effort = Some(EffortLevel::High);
     // Act
     let mut session = ClaudeSession::spawn(spec).unwrap();
     turn(
@@ -1402,5 +1403,6 @@ async fn a_lean_session_uses_the_selected_model_and_one_custom_prompt() {
     // Assert
     assert_eq!(flag_value(&args, "--system-prompt"), Some("Only review"));
     assert_eq!(flag_value(&args, "--model"), Some("personal"));
+    assert_eq!(flag_value(&args, "--effort"), Some("high"));
     assert_eq!(args.iter().filter(|s| *s == "--system-prompt").count(), 1);
 }

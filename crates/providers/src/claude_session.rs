@@ -70,6 +70,7 @@ const STDERR_KEEP_BYTES: u64 = 8 * 1024;
 const ERROR_MARKERS: &[&str] = &["error", "unknown option", "invalid"];
 /// How long to wait for the stderr reader once the child has ended.
 const STDERR_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
+const EFFORT_FLAG: &str = "--effort";
 const RESUME_FLAG: &str = "--resume";
 /// The flag that bans tools, which wins over any allow rule in the user's settings.
 const DISALLOWED_TOOLS_FLAG: &str = "--disallowedTools";
@@ -247,6 +248,9 @@ impl ClaudeSession {
         command.args(flags);
         if let Some(model) = &spec.selection.model {
             command.args(["--model", model.as_str()]);
+        }
+        if let Some(effort) = spec.selection.effort {
+            command.args([EFFORT_FLAG, effort.as_str()]);
         }
         if let Some(resume) = &spec.resume {
             command.args([RESUME_FLAG, resume]);

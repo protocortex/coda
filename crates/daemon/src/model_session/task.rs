@@ -356,10 +356,7 @@ impl ChildRunner {
         agent: &str,
         prompt: &str,
     ) -> TaskOutcome {
-        let mut used = Usage {
-            input_tokens: 0,
-            output_tokens: 0,
-        };
+        let mut used = Usage::default();
         let ended = {
             let send = child.send(prompt);
             tokio::pin!(send);
@@ -408,6 +405,12 @@ impl ChildRunner {
             TurnEvent::Usage(usage) => {
                 used.input_tokens = used.input_tokens.saturating_add(usage.input_tokens);
                 used.output_tokens = used.output_tokens.saturating_add(usage.output_tokens);
+                used.cache_read_tokens = used
+                    .cache_read_tokens
+                    .saturating_add(usage.cache_read_tokens);
+                used.cache_write_tokens = used
+                    .cache_write_tokens
+                    .saturating_add(usage.cache_write_tokens);
             }
             // The child's loop waits for this answer before it swaps in the summary.
             // Nothing rebuilds a child from stored events, so there is nothing to
@@ -433,10 +436,7 @@ impl TaskRunner for ChildRunner {
                 .unwrap_or_else(|error| TaskOutcome {
                     text: format!("the task could not run: {error}"),
                     is_error: true,
-                    usage: Usage {
-                        input_tokens: 0,
-                        output_tokens: 0,
-                    },
+                    usage: Usage::default(),
                 })
         })
     }

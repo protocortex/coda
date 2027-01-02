@@ -2,7 +2,7 @@
 
 //! The `[providers.<name>]` keys that shape a model request.
 
-use coda_config::config::{Config, ConfigError, MaxTokensField, ProviderConfig};
+use coda_config::config::{Config, ConfigError, EffortLevel, MaxTokensField, ProviderConfig};
 
 fn section(body: &str) -> String {
     format!("[providers.local]\nenabled = true\n{body}")
@@ -161,4 +161,41 @@ fn a_thinking_budget_on_another_provider_is_not_checked() {
 
     // Assert
     assert_eq!(config.providers["local"].thinking_budget_tokens, Some(5));
+}
+
+#[test]
+fn each_effort_level_is_parsed_and_unset_by_default() {
+    let levels = [
+        EffortLevel::Low,
+        EffortLevel::Medium,
+        EffortLevel::High,
+        EffortLevel::Xhigh,
+        EffortLevel::Max,
+    ];
+    for level in levels {
+        // Arrange
+        let text = anthropic_section(&format!("effort = \"{}\"\n", level.as_str()));
+
+        // Act
+        let config = Config::from_toml_str(&text).unwrap().config;
+
+        // Assert
+        assert_eq!(config.providers["anthropic"].effort, Some(level));
+    }
+    assert_eq!(ProviderConfig::default().effort, None);
+}
+
+#[test]
+fn an_unknown_effort_is_refused_naming_the_key() {
+    // Arrange
+    let text = anthropic_section("effort = \"huge\"\n");
+
+    // Act
+    let err = Config::from_toml_str(&text).unwrap_err();
+
+    // Assert
+    assert!(
+        err.to_string().contains("providers.anthropic.effort"),
+        "{err}"
+    );
 }

@@ -302,6 +302,8 @@ fn options(base_url: String) -> OpenAiCompatOptions {
             model: "test-model".to_owned(),
             max_tokens: 64,
             thinking_budget_tokens: None,
+            effort: None,
+            binds_thinking: false,
             system: "be brief".to_owned(),
             tools: vec![ToolSchema {
                 name: "read".to_owned(),
@@ -366,6 +368,7 @@ fn usage(input_tokens: u64, output_tokens: u64) -> ModelEvent {
     ModelEvent::Usage(Usage {
         input_tokens,
         output_tokens,
+        ..Usage::default()
     })
 }
 

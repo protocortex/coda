@@ -834,7 +834,11 @@ impl ModelSessions {
             .hub
             .with_store(move |store| store.usage_summary(Some(&id)))
             .await?;
-        Ok(usage.input_tokens.saturating_add(usage.output_tokens))
+        Ok(usage
+            .input_tokens
+            .saturating_add(usage.cache_read_tokens)
+            .saturating_add(usage.cache_write_tokens)
+            .saturating_add(usage.output_tokens))
     }
 
     /// The context window of the model the session runs, when it is known.
@@ -1571,9 +1575,14 @@ async fn publish_turn_event(
                 session_id: session.clone(),
                 turn_id: turn.clone(),
                 usage: TokenUsage {
-                    input_tokens: used.input_tokens,
+                    // Stored apart from the cached tokens, as Claude Code reports it.
+                    input_tokens: used
+                        .input_tokens
+                        .saturating_sub(used.cache_read_tokens)
+                        .saturating_sub(used.cache_write_tokens),
                     output_tokens: used.output_tokens,
-                    ..TokenUsage::default()
+                    cache_read_tokens: used.cache_read_tokens,
+                    cache_write_tokens: used.cache_write_tokens,
                 },
                 context,
             };

@@ -80,6 +80,7 @@ impl EventMapper {
             self.usage = Some(Usage {
                 input_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
                 output_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
+                ..Usage::default()
             });
         }
         for choice in chunk["choices"].as_array().into_iter().flatten() {
@@ -225,10 +226,7 @@ impl EventMapper {
                 fragment: EMPTY_ARGUMENTS.to_owned(),
             });
         }
-        let usage = self.usage.unwrap_or(Usage {
-            input_tokens: 0,
-            output_tokens: 0,
-        });
+        let usage = self.usage.unwrap_or_default();
         step.events
             .extend([ModelEvent::Usage(usage), ModelEvent::Stop { reason }]);
         step.done = true;

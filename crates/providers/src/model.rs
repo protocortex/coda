@@ -106,13 +106,19 @@ impl ModelRequest {
 }
 
 /// Token counts reported by a provider.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Usage {
-    /// Tokens read from the request.
+    /// Tokens read from the request, cached or not.
     pub input_tokens: u64,
     /// Tokens generated in the response.
     pub output_tokens: u64,
+    /// The part of `input_tokens` served from the prompt cache.
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    /// The part of `input_tokens` written to the prompt cache.
+    #[serde(default)]
+    pub cache_write_tokens: u64,
 }
 
 /// Why a model stopped generating.

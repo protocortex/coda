@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 const SCRIPTED_USAGE: Usage = Usage {
     input_tokens: 10,
     output_tokens: 5,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
 };
 
 #[expect(

@@ -617,6 +617,39 @@ async fn a_completed_child_with_a_blank_answer_says_it_ended_without_a_reply() {
     }
 }
 
+#[tokio::test]
+async fn cached_tokens_of_a_session_and_its_child_are_stored_apart_from_the_input() {
+    // Arrange
+    let cached = |mut turn: Value| {
+        let events = turn["events"].as_array_mut().unwrap();
+        let usage = events.iter_mut().find(|e| e["type"] == "usage").unwrap();
+        *usage = json!({"type": "usage", "input_tokens": 100, "output_tokens": 1,
+            "cache_read_tokens": 70, "cache_write_tokens": 20});
+        turn
+    };
+    let script = [
+        cached(task_call("t1", "scout")),
+        cached(text_turn("child done")),
+        cached(text_turn("parent done")),
+    ];
+    let mut rig = scout_rig(&script, "\"read\"", |_| {});
+
+    // Act
+    rig.send("go").await;
+    finish(&rig, 1).await;
+
+    // Assert
+    let usage = rig.bodies("usage").await;
+    assert_eq!(usage.len(), 3, "{usage:?}");
+    for event in usage {
+        assert_eq!(
+            event["usage"],
+            json!({"input_tokens": 10, "output_tokens": 1,
+                "cache_read_tokens": 70, "cache_write_tokens": 20})
+        );
+    }
+}
+
 #[test]
 fn how_a_run_ended_becomes_a_status() {
     // Arrange
@@ -970,6 +1003,7 @@ async fn a_reply_a_tool_result_and_a_context_overflow_are_the_events_that_become
     let used = Usage {
         input_tokens: 1,
         output_tokens: 1,
+        ..Usage::default()
     };
     let aside = || Box::new(TurnEvent::ContextOverflow);
     let events = [
