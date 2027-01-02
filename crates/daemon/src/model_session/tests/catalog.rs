@@ -211,6 +211,31 @@ async fn a_loop_rebuilt_after_a_restart_keeps_the_tokens_the_session_spent() {
     );
 }
 
+#[tokio::test]
+async fn cached_tokens_still_count_as_spent_after_a_restart() {
+    // Arrange: one reply spends all 30 tokens, and most of them were cached.
+    let reply = json!({"events": [
+        {"type": "text_delta", "text": "done"},
+        {"type": "usage", "input_tokens": 23, "output_tokens": 7,
+            "cache_read_tokens": 15, "cache_write_tokens": 5},
+        {"type": "stop", "reason": "end_turn"},
+    ]});
+    let script = [reply];
+    let mut rig = Rig::custom(Mode::Default, &script, true, None, |config| {
+        config.token_cap = TOKEN_CAP;
+    });
+    rig.send("first").await;
+    rig.wait_until_idle().await;
+    rig.turns.models.loops.clear();
+
+    // Act
+    rig.send("second").await;
+    rig.wait_until_idle().await;
+
+    // Assert
+    assert_eq!(conditions(&rig).await, ["end_turn", "budget_exhausted"]);
+}
+
 /// Sends to the rig's session under a token cap of 30 and spends 26 of it, then
 /// fills the idle pool with other sessions until its conversation is evicted.
 async fn evicted_under_a_cap(rig: &mut Rig) -> SessionId {

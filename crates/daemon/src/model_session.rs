@@ -834,7 +834,11 @@ impl ModelSessions {
             .hub
             .with_store(move |store| store.usage_summary(Some(&id)))
             .await?;
-        Ok(usage.input_tokens.saturating_add(usage.output_tokens))
+        Ok(usage
+            .input_tokens
+            .saturating_add(usage.cache_read_tokens)
+            .saturating_add(usage.cache_write_tokens)
+            .saturating_add(usage.output_tokens))
     }
 
     /// The context window of the model the session runs, when it is known.
