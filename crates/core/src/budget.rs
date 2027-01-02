@@ -14,6 +14,20 @@ pub struct BudgetExhausted {
     pub used: u64,
 }
 
+/// Cache reads that count as one token, because a provider charges about a tenth
+/// of the input price for them.
+const CACHE_READS_PER_TOKEN: u64 = 10;
+
+/// The tokens `usage` takes from a budget.
+#[must_use]
+pub fn spent(usage: Usage) -> u64 {
+    usage
+        .input_tokens
+        .saturating_sub(usage.cache_read_tokens)
+        .saturating_add(usage.cache_read_tokens.div_ceil(CACHE_READS_PER_TOKEN))
+        .saturating_add(usage.output_tokens)
+}
+
 /// Tokens a session may spend. The call that reaches the limit completes;
 /// the next one is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,12 +72,9 @@ impl TokenBudget {
         Ok(())
     }
 
-    /// Counts the tokens a finished call used.
+    /// Counts what a finished call spent.
     pub fn record(&mut self, usage: Usage) {
-        self.used = self
-            .used
-            .saturating_add(usage.input_tokens)
-            .saturating_add(usage.output_tokens);
+        self.used = self.used.saturating_add(spent(usage));
     }
 
     /// Tokens left before the limit is reached.
@@ -90,6 +101,23 @@ mod tests {
             output_tokens: output,
             ..Usage::default()
         }
+    }
+
+    #[test]
+    fn a_cache_read_counts_as_a_tenth_and_a_cache_write_in_full() {
+        // Arrange
+        let mut budget = TokenBudget::new(1000);
+
+        // Act
+        budget.record(Usage {
+            input_tokens: 600,
+            output_tokens: 20,
+            cache_read_tokens: 500,
+            cache_write_tokens: 70,
+        });
+
+        // Assert
+        assert_eq!(budget.used(), 50 + 100 + 20);
     }
 
     #[test]
