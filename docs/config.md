@@ -31,7 +31,7 @@ Keep the path short. A Unix socket path is limited to 104 bytes on macOS.
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `max_turns` | integer | `50` | Most agent turns in one run. `coda run --max-turns` overrides it. |
-| `token_cap` | integer | `1000000` | Most tokens in one run. `coda run --token-cap` overrides it. A conversation the daemon builds again, after a restart, after it dropped an idle one to make room, or after a change to the skills, agents or trust decision, continues from the tokens the session already spent. |
+| `token_cap` | integer | `1000000` | Most tokens in one run. Ten tokens read from the prompt cache count as one, because they cost about a tenth of the input price. Tokens written to the cache count in full. `coda run --token-cap` overrides it. A conversation the daemon builds again, after a restart, after it dropped an idle one to make room, or after a change to the skills, agents or trust decision, continues from the tokens the session already spent. |
 | `max_guard_continues` | integer | `2` | Most times an `end_turn` hook may send the model back to work in one send. With `0` no `end_turn` hook runs. See [hooks](#hooks). |
 | `max_parallel_tools` | integer | `4` | Most read-only tool calls from one model reply that run at the same time. Must be at least `1`; with `1` every call runs in turn. See [parallel tool calls](#parallel-tool-calls). |
 

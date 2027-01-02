@@ -17,6 +17,7 @@ use std::time::Duration;
 use coda_agents::{Catalog, SkillTool};
 use coda_config::config::{Config, Dirs, ProviderConfig};
 use coda_core::broker::BrokerError;
+use coda_core::budget::spent;
 use coda_core::history::{
     ASSISTANT_MESSAGE_KIND, Rebuild, SESSION_STARTED_KIND, TOOL_FINISHED_KIND,
     assistant_body_with_reasoning, empty_text_id, tool_finished_body,
@@ -40,7 +41,7 @@ use coda_protocol::types::{
     BackendKind, ContextFill, OriginalId, PermissionDecision, SessionId, TokenUsage, TurnId,
 };
 use coda_providers::faux::{FauxError, FauxProvider};
-use coda_providers::model::{ModelProvider, ModelRequest, ModelStream, ProviderError};
+use coda_providers::model::{ModelProvider, ModelRequest, ModelStream, ProviderError, Usage};
 use coda_providers::registry::{
     ANTHROPIC_KEY, ModelClient, ModelRegistry, OPENAI_COMPAT_KEY, RegistryError, provider_key,
 };
@@ -834,11 +835,16 @@ impl ModelSessions {
             .hub
             .with_store(move |store| store.usage_summary(Some(&id)))
             .await?;
-        Ok(usage
-            .input_tokens
-            .saturating_add(usage.cache_read_tokens)
-            .saturating_add(usage.cache_write_tokens)
-            .saturating_add(usage.output_tokens))
+        Ok(spent(Usage {
+            // The store keeps the cached tokens apart from the input.
+            input_tokens: usage
+                .input_tokens
+                .saturating_add(usage.cache_read_tokens)
+                .saturating_add(usage.cache_write_tokens),
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+        }))
     }
 
     /// The context window of the model the session runs, when it is known.

@@ -135,6 +135,7 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Changed
 
+- Ten tokens read from the prompt cache count as one toward `token_cap`, so a session that reuses its cache runs longer before it stops.
 - Sessions on the Anthropic API now cache the conversation as well as the system prompt and tools, so each tool step no longer pays full price for the whole history.
 - The Anthropic provider asks for up to 128000 output tokens on current Claude models instead of 8192. Thinking counts toward this limit, so the old one could cut off a long turn. Set `max_output_tokens` to lower it.
 - A session title that is too long ends with `~` in the sessions window, where it ended with `...`. The use that a plan limit is heading for is rounded to the nearest percent.
