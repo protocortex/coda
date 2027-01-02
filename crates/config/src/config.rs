@@ -1927,6 +1927,19 @@ bots = true
     }
 
     #[test]
+    fn the_theme_is_read_by_name_and_an_unknown_one_is_refused() {
+        // Act
+        let default = Config::from_toml_str("").unwrap().config.tui.theme;
+        let read = Config::from_toml_str("[tui]\ntheme = \"contrast\"\n").unwrap();
+        let unknown = Config::from_toml_str("[tui]\ntheme = \"neon\"\n");
+
+        // Assert
+        assert_eq!(default.as_str(), "default");
+        assert_eq!(read.config.tui.theme.as_str(), "contrast");
+        assert!(unknown.is_err());
+    }
+
+    #[test]
     fn the_fetch_tool_is_off_until_a_host_is_listed() {
         // Act
         let fetch = Config::from_toml_str("").unwrap().config.fetch;

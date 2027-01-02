@@ -15,8 +15,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::theme::{self, PALETTE};
 
-const PROMPT: &str = "❯ ";
-const PLACEHOLDER: &str = "Describe a task, or type /help";
+const PROMPT: &str = "› ";
+const PLACEHOLDER: &str = "Describe a task";
 const CONTINUATION: &str = "  ";
 /// The most rows the prompt takes before it scrolls.
 pub const MAX_ROWS: u16 = 6;
@@ -533,7 +533,7 @@ mod tests {
 
         // Assert
         assert_eq!(input.text(), "hi q");
-        assert_eq!(draw(&input, 10, 1), "❯ hi q    ");
+        assert_eq!(draw(&input, 10, 1), "› hi q    ");
     }
 
     #[test]
@@ -906,7 +906,7 @@ mod tests {
 
         // Assert
         assert_eq!(rows, 3);
-        assert_eq!(shown, "❯ abcd \n  efgh \n  ij   ");
+        assert_eq!(shown, "› abcd \n  efgh \n  ij   ");
     }
 
     #[test]
@@ -1059,7 +1059,7 @@ mod tests {
             shown.lines().last().unwrap().starts_with("  end"),
             "{shown}"
         );
-        assert!(!shown.contains("❯ 0"), "{shown}");
+        assert!(!shown.contains("› 0"), "{shown}");
     }
 
     #[test]

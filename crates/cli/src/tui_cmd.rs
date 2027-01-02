@@ -57,6 +57,7 @@ pub async fn open(ctx: &Context, io: &mut Io<'_>, force: bool) -> Result<(), Cli
             min_tokens: config.tui.cache_hint_tokens,
         },
         mouse: config.tui.mouse,
+        theme: Some(config.tui.theme.as_str()),
         clipboard: Clipboard::detect(|name| std::env::var(name).ok(), cfg!(target_os = "macos")),
     };
     info!(?startup, "opening the terminal UI");

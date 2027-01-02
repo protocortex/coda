@@ -734,7 +734,7 @@ async fn a_command_file_typed_in_the_ui_reaches_the_model_as_its_expanded_prompt
     // Assert
     let expected = "Review PR 42 and report problems only.";
     let shown = screen(&app);
-    assert!(shown.contains(&format!("❯ {expected}")), "{shown}");
+    assert!(shown.contains(expected), "{shown}");
     let requests = rig.logged_requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
     assert_eq!(

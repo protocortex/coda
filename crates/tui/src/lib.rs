@@ -18,8 +18,10 @@ pub mod notify;
 pub mod paste;
 pub mod permission;
 pub mod picker;
+mod repo;
 pub mod selection;
 pub mod sessions;
+mod shortcuts;
 pub mod status;
 pub mod terminal;
 mod theme;
@@ -207,6 +209,8 @@ pub struct Startup {
     pub cache_hint: cache_hint::CacheHint,
     /// Take mouse reports from the terminal, for the wheel and for selecting text.
     pub mouse: bool,
+    /// The theme to start with, unless the environment names one.
+    pub theme: Option<&'static str>,
     /// How selected text reaches the clipboard.
     pub clipboard: Clipboard,
 }
@@ -245,6 +249,9 @@ where
         config.backend = initial;
     }
     app.set_user_commands(user_commands);
+    if let Some(name) = startup.theme {
+        theme::start_with(name);
+    }
     app.set_notify(startup.notify);
     app.set_cache_hint(startup.cache_hint);
     app.set_clipboard(startup.clipboard);

@@ -20,6 +20,43 @@ pub enum NotifyMode {
     Osc777,
 }
 
+/// The colors of the terminal UI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeName {
+    /// Quiet colors on a near black ground.
+    #[default]
+    Default,
+    /// The default colors, with use drawn along the whole color wheel.
+    Spectrum,
+    /// Colors that stay apart with common color vision differences.
+    Safe,
+    /// The terminal's own dark colors.
+    Dark,
+    /// Dark text on a light ground.
+    Light,
+    /// Text with the most contrast, on black.
+    Contrast,
+    /// No color.
+    Mono,
+}
+
+impl ThemeName {
+    /// The name as the config file spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Spectrum => "spectrum",
+            Self::Safe => "safe",
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::Contrast => "contrast",
+            Self::Mono => "mono",
+        }
+    }
+}
+
 /// How long Claude Code's prompt cache is assumed to last when nothing is sent.
 pub const DEFAULT_CACHE_TTL_SECS: u64 = 300;
 /// The smallest context, in tokens, for which the UI warns that a cold cache is costly.
@@ -40,6 +77,8 @@ pub struct TuiConfig {
     /// Take mouse reports, for the wheel and for selecting text. Without them
     /// the terminal does its own selecting.
     pub mouse: bool,
+    /// The colors to start with.
+    pub theme: ThemeName,
 }
 
 impl Default for TuiConfig {
@@ -49,6 +88,7 @@ impl Default for TuiConfig {
             cache_ttl_secs: DEFAULT_CACHE_TTL_SECS,
             cache_hint_tokens: DEFAULT_CACHE_HINT_TOKENS,
             mouse: true,
+            theme: ThemeName::default(),
         }
     }
 }

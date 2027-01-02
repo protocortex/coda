@@ -6,12 +6,13 @@
 
 use std::time::{Duration, Instant};
 
+use crate::shortcuts::ctrl;
 use crate::work::format_duration;
 
 /// How long a stop may take before the UI offers to force it.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const STOPPING: &str = "Stopping";
-const NOT_RESPONDING: &str = "not responding, press Ctrl+C again to force stop";
+const NOT_RESPONDING: &str = ctrl!("not responding, press ", "C", " again to force stop");
 const NOT_RESPONDING_NO_FORCE: &str = "not responding";
 const FORCING: &str = "Forcing stop";
 const WORKING: &str = "Working";
@@ -102,7 +103,10 @@ mod tests {
 
         let text = status_text(t0, Some((asked, false)), true, asked + STOP_TIMEOUT);
 
-        assert_eq!(text, "not responding, press Ctrl+C again to force stop");
+        assert_eq!(
+            text,
+            ctrl!("not responding, press ", "C", " again to force stop")
+        );
     }
 
     #[test]
@@ -120,7 +124,10 @@ mod tests {
 
         let text = status_text(t0, Some((t0, true)), true, t0 + STOP_TIMEOUT);
 
-        assert_eq!(text, "not responding, press Ctrl+C again to force stop");
+        assert_eq!(
+            text,
+            ctrl!("not responding, press ", "C", " again to force stop")
+        );
     }
 
     #[test]
