@@ -1927,6 +1927,17 @@ bots = true
     }
 
     #[test]
+    fn tmux_is_used_unless_the_config_says_no() {
+        // Arrange / Act
+        let default = Config::from_toml_str("").unwrap().config.tui.tmux;
+        let off = Config::from_toml_str("[tui]\ntmux = false\n").unwrap();
+
+        // Assert
+        assert!(default);
+        assert!(!off.config.tui.tmux);
+    }
+
+    #[test]
     fn the_theme_is_read_by_name_and_an_unknown_one_is_refused() {
         // Act
         let default = Config::from_toml_str("").unwrap().config.tui.theme;

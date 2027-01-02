@@ -45,6 +45,8 @@ use crate::sessions::LinkCommand;
 use crate::shortcuts::{self, Action, ctrl};
 use crate::status::{Status, mode_name};
 use crate::theme::{self, PALETTE};
+use crate::tmux::{self, Keys, Tmux};
+use crate::tmux_setup::{self, TmuxSetup};
 use crate::todos;
 use crate::work::WorkLog;
 
@@ -69,6 +71,12 @@ const KEYS: [(&str, &str); 4] = [
     (ctrl!("R"), "sessions"),
     ("?", "help"),
 ];
+const TMUX_OFFER: &str =
+    "in this tmux, Shift+Enter sends the message. Type /tmux to make it start a new line.";
+const NO_TMUX: &str =
+    "Coda is not in tmux, or `tmux = false` under `[tui]` in config.toml leaves tmux alone";
+const OLD_TMUX: &str = "this needs tmux 3.5 or newer; Ctrl+J starts a new line in any tmux";
+const TMUX_READY: &str = "tmux is set up for Coda";
 const FIRST_STEPS: [(&str, &str); 4] = [
     (ctrl!("P"), "Find a command"),
     (ctrl!("R"), "Go back to an earlier session"),
@@ -203,6 +211,12 @@ pub struct App {
     input: Input,
     /// The session picker, while it is open.
     palette: Option<Palette>,
+    /// What was said before the first session opened.
+    start_notices: Vec<String>,
+    tmux: Option<Tmux>,
+    tmux_setup: Option<TmuxSetup>,
+    /// What to write to the terminal next.
+    request: Option<&'static str>,
     help: Option<Help>,
     menu: Menu,
     picker: Option<Picker>,
@@ -263,6 +277,10 @@ impl App {
             chat,
             input: Input::new(),
             palette: None,
+            start_notices: Vec::new(),
+            tmux: None,
+            tmux_setup: None,
+            request: None,
             help: None,
             menu: Menu::default(),
             picker: None,
@@ -310,9 +328,65 @@ impl App {
     /// transcript.
     pub fn set_user_commands(&mut self, commands: UserCommands) {
         for notice in commands.startup_notices() {
-            self.chat.push_notice(notice);
+            self.say_at_start(notice);
         }
         self.user_commands = commands;
+    }
+
+    /// Shows a notice now, and again in the first session, which clears the
+    /// transcript as it opens.
+    fn say_at_start(&mut self, notice: String) {
+        self.chat.push_notice(notice.clone());
+        self.start_notices.push(notice);
+    }
+
+    /// Asks tmux for the keys it can pass on, or says once how to turn them on.
+    pub fn set_tmux(&mut self, tmux: Tmux) {
+        match tmux.keys() {
+            Keys::Ready => self.request = Some(tmux::ENABLE_KEYS),
+            Keys::Off if tmux.first_offer() => self.say_at_start(TMUX_OFFER.to_owned()),
+            Keys::Off | Keys::Unsupported => {}
+        }
+        self.tmux = Some(tmux);
+    }
+
+    /// The sequence waiting to be written to the terminal, once.
+    pub fn take_request(&mut self) -> Option<&'static str> {
+        self.request.take()
+    }
+
+    /// Opens the window that offers the tmux setup, or says why there is none.
+    fn offer_tmux(&mut self) {
+        let Some(tmux) = &self.tmux else {
+            self.chat.push_notice(NO_TMUX.to_owned());
+            return;
+        };
+        match tmux.keys() {
+            Keys::Unsupported => self.chat.push_notice(OLD_TMUX.to_owned()),
+            Keys::Ready => {
+                self.request = Some(tmux::ENABLE_KEYS);
+                self.chat.push_notice(TMUX_READY.to_owned());
+            }
+            Keys::Off => match TmuxSetup::new(tmux) {
+                Ok(setup) => self.tmux_setup = Some(setup),
+                Err(error) => self.chat.push_notice(sanitize_line(&error.to_string())),
+            },
+        }
+    }
+
+    fn set_up_tmux(&mut self) {
+        let Some(tmux) = &self.tmux else {
+            return;
+        };
+        match tmux.apply() {
+            Ok(applied) => {
+                self.request = Some(tmux::ENABLE_KEYS);
+                for line in tmux_setup::report(tmux, &applied) {
+                    self.chat.push_notice(sanitize_line(&line));
+                }
+            }
+            Err(error) => self.chat.push_notice(sanitize_line(&error.to_string())),
+        }
     }
 
     /// Shows the setup guidance, once however many sources ask for it.
@@ -373,6 +447,9 @@ impl App {
                 self.chat.clear();
                 self.chat.set_header(header(Some(&info.cwd)));
                 self.chat.set_agent(agent_name(info.backend));
+                for notice in std::mem::take(&mut self.start_notices) {
+                    self.chat.push_notice(notice);
+                }
                 self.todos.clear();
                 self.status.set_session(info.backend, info.model);
                 self.status.set_mode(info.mode);
@@ -650,6 +727,15 @@ impl App {
                 palette::Outcome::Chosen(choice) => {
                     self.palette = None;
                     self.choose(choice);
+                }
+            }
+        } else if self.tmux_setup.is_some() {
+            match TmuxSetup::handle_key(key) {
+                tmux_setup::Outcome::Open => {}
+                tmux_setup::Outcome::Close => self.tmux_setup = None,
+                tmux_setup::Outcome::Agreed => {
+                    self.tmux_setup = None;
+                    self.set_up_tmux();
                 }
             }
         } else if shortcuts::action(&key) == Some(Action::Sessions) {
@@ -1097,6 +1183,10 @@ impl App {
                 }
                 return;
             }
+            Command::Tmux => {
+                self.offer_tmux();
+                return;
+            }
             Command::Limits => {
                 self.show_limits();
                 return;
@@ -1168,7 +1258,10 @@ impl App {
     /// Closes the picker, or asks the daemon for the sessions to open it on.
     /// Whether a window that takes the keys floats over the transcript.
     fn window_is_open(&self) -> bool {
-        self.picker.is_some() || self.palette.is_some() || self.help.is_some()
+        self.picker.is_some()
+            || self.palette.is_some()
+            || self.help.is_some()
+            || self.tmux_setup.is_some()
     }
 
     fn toggle_picker(&mut self) {
@@ -1339,6 +1432,9 @@ impl App {
                 open.render(frame, frame.area());
             }
             if let Some(open) = &self.help {
+                open.render(frame, frame.area());
+            }
+            if let Some(open) = &self.tmux_setup {
                 open.render(frame, frame.area());
             }
         }
@@ -1629,6 +1725,7 @@ mod tests {
     use crate::permission::PermissionAnswer;
 
     use super::*;
+    use crate::tmux::tests::Rig;
 
     const WIDTH: u16 = 40;
     const HEIGHT: u16 = 12;
@@ -3158,6 +3255,93 @@ mod tests {
         assert!(app.help.is_some());
         assert!(writing.help.is_none());
         assert_eq!(writing.input.text(), "why?");
+    }
+
+    #[test]
+    fn a_ready_tmux_is_asked_for_the_keys_and_nothing_is_said() {
+        // Arrange
+        let rig = Rig::new();
+        rig.tmux.apply().unwrap();
+        let mut app = App::new();
+
+        // Act
+        app.set_tmux(rig.tmux.clone());
+
+        // Assert
+        assert_eq!(app.take_request(), Some(tmux::ENABLE_KEYS));
+        assert!(!wide_screen(&app).contains("/tmux"));
+    }
+
+    #[test]
+    fn a_tmux_without_the_keys_is_offered_the_setup_on_the_first_start_only() {
+        // Arrange
+        let rig = Rig::new();
+        let (mut first, mut second) = (App::new(), App::new());
+
+        // Act
+        first.set_tmux(rig.tmux.clone());
+        second.set_tmux(rig.tmux.clone());
+
+        // Assert
+        assert!(wide_screen(&first).contains("Type /tmux"));
+        assert!(!wide_screen(&second).contains("Type /tmux"));
+        assert_eq!(first.take_request(), None);
+    }
+
+    #[test]
+    fn what_is_said_at_the_start_stays_in_the_first_session_and_leaves_with_it() {
+        // Arrange
+        let rig = Rig::new();
+        let mut app = App::new();
+        app.set_tmux(rig.tmux.clone());
+        app.set_user_commands(UserCommands::unavailable("the store is locked"));
+
+        // Act
+        app.handle_event(LinkEvent::SessionStarted(session("s-1")));
+        let first = wide_screen(&app);
+        app.handle_event(LinkEvent::SessionStarted(session("s-2")));
+        let second = wide_screen(&app);
+
+        // Assert
+        assert!(first.contains("Type /tmux"), "{first}");
+        assert!(first.contains("the store is locked"), "{first}");
+        assert!(!second.contains("Type /tmux"), "{second}");
+    }
+
+    #[test]
+    fn the_tmux_setup_waits_for_a_yes_and_then_asks_for_the_keys() {
+        // Arrange
+        let rig = Rig::new();
+        let (mut app, _commands) = linked();
+        app.set_tmux(rig.tmux.clone());
+
+        // Act
+        type_line(&mut app, "/tmux");
+        let before = rig.path("home/.tmux.conf").exists();
+        app.handle_key(press(KeyCode::Char('y')));
+
+        // Assert
+        assert!(!before);
+        assert!(rig.path("home/.tmux.conf").exists());
+        assert_eq!(app.take_request(), Some(tmux::ENABLE_KEYS));
+        assert!(!app.window_is_open());
+    }
+
+    #[test]
+    fn a_refused_tmux_setup_changes_nothing() {
+        // Arrange
+        let rig = Rig::new();
+        let (mut app, _commands) = linked();
+        app.set_tmux(rig.tmux.clone());
+
+        // Act
+        type_line(&mut app, "/tmux");
+        app.handle_key(press(KeyCode::Esc));
+
+        // Assert
+        assert!(!rig.path("home/.tmux.conf").exists());
+        assert!(!rig.path("coda/tmux.conf").exists());
+        assert!(!app.window_is_open());
     }
 
     #[test]

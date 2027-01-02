@@ -27,6 +27,10 @@ const FAUX_ENABLED: &str = "[providers.faux]\nenabled = true\nscript = \"/x/scri
 
 /// Stands in for the TUI: checks the daemon answers on the socket it is given
 /// and leaves a note of how it was started and which commands it was given.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the launcher type gives the startup away"
+)]
 fn record_launch(
     socket: &Path,
     timing: Timing,
@@ -447,6 +451,25 @@ async fn a_failed_login_is_reported_and_the_tui_still_opens() {
     assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.err);
     assert!(outcome.err.contains("exited"), "{}", outcome.err);
     assert!(launch_note(home.path()).is_some());
+}
+
+#[tokio::test]
+async fn coda_tmux_prints_the_settings_and_starts_nothing() {
+    // Arrange
+    let home = short_dir();
+    let ctx = context(home.path());
+
+    // Act
+    let outcome = cli(&ctx, &["coda", "tmux"], "").await;
+
+    // Assert
+    assert_eq!(outcome.code, ExitCode::SUCCESS, "{}", outcome.err);
+    assert!(
+        outcome.out.contains("extended-keys-format csi-u"),
+        "{}",
+        outcome.out
+    );
+    assert!(!ctx.dirs.socket_path().exists());
 }
 
 #[tokio::test]

@@ -79,6 +79,8 @@ pub struct TuiConfig {
     pub mouse: bool,
     /// The colors to start with.
     pub theme: ThemeName,
+    /// Ask tmux for keys such as Shift+Enter, and offer the settings it needs.
+    pub tmux: bool,
 }
 
 impl Default for TuiConfig {
@@ -89,6 +91,7 @@ impl Default for TuiConfig {
             cache_hint_tokens: DEFAULT_CACHE_HINT_TOKENS,
             mouse: true,
             theme: ThemeName::default(),
+            tmux: true,
         }
     }
 }

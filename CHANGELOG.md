@@ -134,6 +134,7 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Changed
 
+- Shift+Enter works inside tmux 3.5 or newer. `/tmux` shows the settings tmux needs and, after you agree, loads them and adds one line to your tmux config. A config that is a link stays as it is. `coda tmux` prints the settings, and `tmux = false` under `[tui]` turns this off.
 - New keys in the terminal UI. Ctrl+P opens a palette that finds any command and shows its shortcut, `/` lists the commands over the prompt as you type, and `?` on an empty prompt (or `/help`) opens a help window. Ctrl+R opens the sessions, which Ctrl+K did before. Ctrl+O expands the newest error as well as the newest group of tool calls, which Ctrl+E did before. Ctrl+G opens the diff of the last turn. Ctrl+E and Ctrl+K now go to and delete to the end of the line, as in a shell. In a terminal that passes the Command key on, it works like Ctrl for these shortcuts, except for quitting.
 - The terminal UI looks like AE Top, its sister tool. A title row has the AE badge and the state of the session: the folder, its git branch, the model, how full its context is, and the plan limits with the use each is heading for at its reset. Messages stand under `You` and the name of the agent, and each tool call gets a row, such as `Bash  cargo test`. A long group of calls is cut, and Ctrl+O lists it in full. The prompt sits in a panel, over one row of keys. The screen behind the sessions and permission windows fades, and the sessions window lines its columns up. On a Mac, shortcuts read `⌃K`; elsewhere they read `Ctrl+K`. `/limits` also shows the tokens used.
 - Page Up and Page Down move the transcript by half a screen. They moved it by five rows before.
@@ -148,6 +149,7 @@ All notable changes to Coda are recorded here. The format follows
 
 ### Fixed
 
+- The terminal UI keeps what it says at its start, such as `1 definition file was skipped`. The first session cleared it from the transcript as it opened.
 - Update `rustix`, `serde_json` and `url` to releases that fix their published security advisories.
 - The terminal UI ends when its terminal window closes. It kept running at full CPU and ignored a request to stop.
 - A PR watch is now bounded. With `[review.watch] enabled`, each push to a watched open pull request started a review of up to 15 minutes and an agent turn, with no limit. A watch now starts at most 10 reviews and then tells the session once that later pushes are not reviewed, and every watch ends after 1440 reads, about 48 hours at the 2 minute interval (failed reads count, and a review pauses the reads), with a wake that says why. The comment-only and failed-read stops are unchanged. Closes #400.

@@ -105,6 +105,7 @@ async fn execute(cli: Cli, ctx: &Context, io: &mut Io<'_>) -> Result<ExitCode, C
         None => status::start(ctx, io, force).await,
         Some(Command::Tui) => tui_cmd::tui(ctx, io, force).await,
         Some(Command::Init) => init::run(ctx, io),
+        Some(Command::Tmux) => tui_cmd::print_tmux_config(io),
         Some(Command::Daemon(DaemonArgs { action: None })) => daemon_cmd::serve(ctx).await,
         Some(Command::Daemon(DaemonArgs {
             action: Some(DaemonAction::Restart),

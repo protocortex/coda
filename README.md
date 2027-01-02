@@ -77,6 +77,8 @@ Assistant replies render Markdown as they stream, including tables, links and hi
 
 Type `/theme` for the next color theme, or `/theme light` for one by name: `default`, `spectrum`, `safe`, `dark`, `light`, `contrast` or `mono`. To keep one, set `theme` under `[tui]` in `config.toml`. `CODA_THEME=light coda` picks one for a single start and wins over the config. A nonempty `NO_COLOR` selects `mono`. Coda detects terminal color depth from `COLORTERM` and `TERM`.
 
+Inside tmux, Shift+Enter reaches Coda as a plain Enter until tmux has `extended-keys` on. Coda says so on its first start there, and `/tmux` offers to fix it. It shows what it will change and waits for your `y`. It then writes `tmux.conf` in Coda's folder, loads it into the running tmux, and adds one line to your own tmux config after keeping a copy. A config that is a link, as in a dotfiles repository, stays as it is, and Coda shows you the line to add. This needs tmux 3.5 or newer. `coda tmux` prints the settings, and `tmux = false` under `[tui]` makes Coda leave tmux alone. Ctrl+J starts a new line in any terminal.
+
 ## Quickstart with the faux provider
 
 The faux provider replays a script you write. It needs no network and no account, so it is the safest way to try Coda.
@@ -159,6 +161,7 @@ kill "$(coda status | sed -n 's/^pid: //p')"
 | `coda tui` | Open the terminal UI, starting the daemon if needed. It fails with a message when there is no terminal. |
 | `coda init` | Write a starter `config.toml` with every provider commented out. It does not overwrite an existing file. |
 | `coda daemon` | Run the daemon in the foreground. `coda daemon restart` replaces a running one. |
+| `coda tmux` | Print the tmux settings that let Coda see keys such as Shift+Enter. It changes nothing. `/tmux` in the terminal UI sets them up. |
 | `coda status` | Show the daemon pid, version and uptime. It fails if no daemon runs. |
 | `coda ping` | Print `pong` if a daemon answers. It fails if no daemon runs. |
 | `coda run` | Run one prompt to completion. Flags: `--prompt`, `--command`, `--args`, `--cwd`, `--worktree`, `--mode`, `--max-turns`, `--token-cap`. `--worktree` runs in a new git worktree on its own branch (see [docs/config.md](docs/config.md#worktree)). Without `--prompt` or `--command` it reads the prompt from standard input. `--command <name>` runs a command file and `--args` fills its `$ARGUMENTS`; without `--args`, piped standard input does (see [docs/agents.md](docs/agents.md)). |
