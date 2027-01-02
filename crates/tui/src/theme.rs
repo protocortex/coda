@@ -3,7 +3,6 @@
 use aekit::theme::{ColorDepth, Ink, Palette, Theme};
 use aekit::tui::PaletteExt;
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, BorderType};
 use std::ops::Deref;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -85,17 +84,6 @@ pub(crate) fn switch(name: Option<&str>) -> Result<&'static str, String> {
 pub(crate) fn base() -> Style {
     let p = &*PALETTE;
     Style::default().fg(p.color(p.fg)).bg(p.color(p.bg))
-}
-
-/// The frame of a window over the transcript.
-pub(crate) fn panel(title: &str) -> Block<'_> {
-    let p = &*PALETTE;
-    Block::bordered()
-        .border_type(BorderType::Rounded)
-        .title(title)
-        .style(base().bg(p.color(p.surface)))
-        .border_style(ink(p.hi))
-        .title_style(ink(p.title).add_modifier(Modifier::BOLD))
 }
 
 /// Text on the accent: a badge, or a button. Without color it is reversed.

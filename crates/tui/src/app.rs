@@ -7,7 +7,10 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use aekit::tui::widgets::{KeyHints, Panel};
+use aekit::clipboard::{Clipboard, Copied};
+use aekit::text::{clean_paste, clean_paste_for_file};
+use aekit::tui::widgets::{DiffAction, DiffView, KeyHints, Panel};
+use aekit::{completion, notify};
 use coda_abilities::{AbilityHandler, AbilityPolicy, all};
 use coda_config::config::AbilityTarget;
 use coda_config::tui::NotifyMode;
@@ -28,14 +31,11 @@ use unicode_width::UnicodeWidthStr;
 use crate::activity::{self, Stage};
 use crate::cache_hint::{self, CacheHint};
 use crate::chat::Chat;
-use crate::clipboard::{Clipboard, Copied};
 use crate::commands::{self, Command, CommandError, Resolved, UserCommands};
-use crate::completion;
-use crate::diffview::{self, DiffView};
+use crate::diffview;
 use crate::help::{self, Help};
 use crate::input::{Input, Stashed};
 use crate::menu::{self, Menu};
-use crate::notify;
 use crate::palette::{self, Choice, Palette};
 use crate::paste;
 use crate::permission::{Overlay, PermissionPrompt, sanitize_line};
@@ -246,7 +246,7 @@ pub struct App {
     /// Whether the terminal has focus. Assumed until the terminal says it lost it.
     focus: Focus,
     /// How to tell the user, while out of focus, that the UI needs them.
-    notify: NotifyMode,
+    notify: notify::Mode,
     /// A title and text waiting to be written to the terminal.
     notification: Option<(String, String)>,
     setup_shown: bool,
@@ -299,7 +299,7 @@ impl App {
             stop: None,
             capabilities: None,
             focus: Focus::Gained,
-            notify: NotifyMode::Off,
+            notify: notify::Mode::Off,
             notification: None,
             setup_shown: false,
             user_commands: UserCommands::default(),
@@ -713,7 +713,7 @@ impl App {
                 self.send(LinkCommand::Respond(answer));
             }
         } else if let Some(view) = self.diff_view.as_mut() {
-            if view.handle_key(key) == diffview::Action::Close {
+            if view.handle_key(key) == DiffAction::Close {
                 self.diff_view = None;
             }
         } else if let Some(open) = self.help.as_mut() {
@@ -903,7 +903,12 @@ impl App {
     /// Sets how the user is told, while the terminal is out of focus, that a turn
     /// ended or an approval waits.
     pub fn set_notify(&mut self, mode: NotifyMode) {
-        self.notify = mode;
+        self.notify = match mode {
+            NotifyMode::Off => notify::Mode::Off,
+            NotifyMode::Bell => notify::Mode::Bell,
+            NotifyMode::Osc9 => notify::Mode::Osc9,
+            NotifyMode::Osc777 => notify::Mode::Osc777,
+        };
     }
 
     /// Records that the terminal gained or lost focus. Gaining it drops a
@@ -1251,7 +1256,7 @@ impl App {
         if diff.files.is_empty() {
             self.chat.push_notice(NO_CHANGES.to_owned());
         } else {
-            self.diff_view = Some(DiffView::new(diff));
+            self.diff_view = Some(diffview::view(diff));
         }
     }
 
@@ -1287,9 +1292,9 @@ impl App {
         self.hint = None;
         let large = pasted.len() >= paste::LARGE_PASTE_BYTES;
         let cleaned = if large {
-            paste::clean_for_file(pasted)
+            clean_paste_for_file(pasted)
         } else {
-            paste::clean(pasted)
+            clean_paste(pasted)
         };
         if cleaned.invisible > 0 {
             self.chat
@@ -1315,7 +1320,7 @@ impl App {
                 self.chat.push_notice(format!(
                     "could not keep the large paste in a file ({why}); it stays in the prompt"
                 ));
-                self.input.insert(&paste::clean(pasted).text);
+                self.input.insert(&clean_paste(pasted).text);
             }
         }
     }
@@ -1367,7 +1372,7 @@ impl App {
         let screen = frame.area();
         frame.buffer_mut().set_style(screen, crate::theme::base());
         let live = self.live_line(now);
-        let todo_lines = todos::styled(&self.todos);
+        let todo_lines = todos::lines(&self.todos);
         let todo_rows = u16::try_from(todo_lines.len()).unwrap_or(u16::MAX);
         let framed = screen.height >= MIN_FRAMED_ROWS && screen.width >= MIN_FRAMED_COLUMNS;
         let frame_rows = if framed { FRAME_ROWS } else { 0 };
@@ -1443,7 +1448,7 @@ impl App {
             .as_ref()
             .filter(|_| !self.overlay.is_active())
         {
-            view.render(frame, frame.area());
+            view.render(frame, frame.area(), &PALETTE);
         }
     }
 

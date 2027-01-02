@@ -5,10 +5,11 @@
 //! chosen one.
 
 use std::cmp::Reverse;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use aekit::fmt::age;
 use aekit::tui::widgets::Window;
 use coda_protocol::methods::{SessionAttention, SessionStatus, SessionSummary};
 use coda_protocol::types::SessionId;
@@ -45,10 +46,6 @@ const CONTENT_WIDTH: u16 = 100;
 /// Rows above the list: the filter and a blank one.
 const FILTER_ROWS: u16 = 2;
 const PAGE_ROWS: usize = 5;
-const MS_PER_SECOND: i64 = 1000;
-const SECONDS_PER_MINUTE: i64 = 60;
-const MINUTES_PER_HOUR: i64 = 60;
-const HOURS_PER_DAY: i64 = 24;
 
 /// What a key did to the picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,19 +91,8 @@ pub fn now_ms() -> i64 {
 
 /// How long ago `then_ms` was at `now_ms`, in the largest unit that fits.
 fn age_text(now_ms: i64, then_ms: i64) -> String {
-    let seconds = now_ms.saturating_sub(then_ms).max(0) / MS_PER_SECOND;
-    let minutes = seconds / SECONDS_PER_MINUTE;
-    let hours = minutes / MINUTES_PER_HOUR;
-    let days = hours / HOURS_PER_DAY;
-    if days > 0 {
-        format!("{days}d ago")
-    } else if hours > 0 {
-        format!("{hours}h ago")
-    } else if minutes > 0 {
-        format!("{minutes}m ago")
-    } else {
-        "just now".to_owned()
-    }
+    let elapsed = u64::try_from(now_ms.saturating_sub(then_ms)).unwrap_or(0);
+    age(Duration::from_millis(elapsed))
 }
 
 /// `text` cut to at most `cells` terminal cells, ending in a mark when cut.

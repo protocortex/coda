@@ -6,9 +6,7 @@ pub mod activity;
 pub mod app;
 pub mod cache_hint;
 pub mod chat;
-pub mod clipboard;
 pub mod commands;
-pub mod completion;
 pub mod diffview;
 pub mod errors;
 mod help;
@@ -16,13 +14,11 @@ pub mod input;
 pub mod limits;
 pub mod logs;
 mod menu;
-pub mod notify;
 mod palette;
 pub mod paste;
 pub mod permission;
 pub mod picker;
 mod repo;
-pub mod selection;
 pub mod sessions;
 mod shortcuts;
 pub mod status;
@@ -40,6 +36,8 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
+pub use aekit::clipboard::Clipboard;
+use aekit::clipboard::Copied;
 use coda_config::timing::Timing;
 use coda_config::tui::NotifyMode;
 use crossterm::event::{self, Event, KeyEvent, MouseEvent};
@@ -51,7 +49,6 @@ use tracing::instrument::WithSubscriber;
 use tracing::{Dispatch, warn};
 
 use app::{App, LinkEvent};
-use clipboard::Clipboard;
 use commands::UserCommands;
 use logs::LogBuffer;
 use sessions::{LinkCommand, LinkConfig, run_link};
@@ -176,7 +173,11 @@ where
 /// Puts the text the user selected on the clipboard, if any.
 fn copy(app: &mut App, out: &mut impl Write) -> Result<(), TuiError> {
     if let Some(text) = app.take_copy() {
-        let copied = app.clipboard().copy(&text, out)?;
+        let clipboard = app.clipboard();
+        let copied = clipboard.copy(&text, out)?;
+        if let (Clipboard::Program(program, _), Copied::ToTerminal) = (clipboard, copied) {
+            warn!(program, "could not start the clipboard program");
+        }
         app.show_copied(copied, text.chars().count());
     }
     Ok(())
