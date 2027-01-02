@@ -9,7 +9,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aekit::clipboard::{Clipboard, Copied};
 use aekit::text::{clean_paste, clean_paste_for_file};
-use aekit::tui::widgets::{DiffAction, DiffView, KeyHints, Panel};
+use aekit::tui::widgets::{
+    DiffAction, DiffView, Input, KeyHints, Panel, Picker, PickerAction, Stashed,
+};
 use aekit::{completion, notify};
 use coda_abilities::{AbilityHandler, AbilityPolicy, all};
 use coda_config::config::AbilityTarget;
@@ -34,12 +36,11 @@ use crate::chat::Chat;
 use crate::commands::{self, Command, CommandError, Resolved, UserCommands};
 use crate::diffview;
 use crate::help::{self, Help};
-use crate::input::{Input, Stashed};
 use crate::menu::{self, Menu};
 use crate::palette::{self, Choice, Palette};
 use crate::paste;
 use crate::permission::{Overlay, PermissionPrompt, sanitize_line};
-use crate::picker::{self, Picker};
+use crate::picker;
 use crate::repo;
 use crate::sessions::LinkCommand;
 use crate::shortcuts::{self, Action, ctrl};
@@ -50,6 +51,8 @@ use crate::tmux_setup::{self, TmuxSetup};
 use crate::todos;
 use crate::work::WorkLog;
 
+const PROMPT: &str = "› ";
+const PLACEHOLDER: &str = "Describe a task";
 const NOTIFY_TITLE: &str = "coda";
 const NOTIFY_APPROVAL: &str = "needs your approval";
 const NOTIFY_QUESTION: &str = "the model asks you a question";
@@ -219,7 +222,7 @@ pub struct App {
     request: Option<&'static str>,
     help: Option<Help>,
     menu: Menu,
-    picker: Option<Picker>,
+    picker: Option<Picker<'static, SessionId>>,
     /// The diff of the last turn, while it is open.
     diff_view: Option<DiffView>,
     /// The session the UI follows, once one has started.
@@ -275,7 +278,7 @@ impl App {
         Self {
             connection: ConnectionState::Connecting,
             chat,
-            input: Input::new(),
+            input: Input::new().prompt(PROMPT).placeholder(PLACEHOLDER),
             palette: None,
             start_notices: Vec::new(),
             tmux: None,
@@ -742,9 +745,10 @@ impl App {
             self.toggle_picker();
         } else if let Some(open) = self.picker.as_mut() {
             match open.handle_key(key) {
-                picker::Action::None => {}
-                picker::Action::Close => self.picker = None,
-                picker::Action::Resume(id) => {
+                PickerAction::None => {}
+                PickerAction::Close => self.picker = None,
+                PickerAction::Chosen(id) => {
+                    let id = id.clone();
                     self.picker = None;
                     self.send(LinkCommand::Resume(id));
                 }
@@ -1240,7 +1244,7 @@ impl App {
         if sessions.is_empty() {
             self.chat.push_notice(NO_SESSIONS.to_owned());
         } else {
-            self.picker = Some(Picker::new(sessions, picker::now_ms()));
+            self.picker = Some(picker::sessions(sessions, picker::now_ms()));
         }
     }
 
@@ -1424,13 +1428,14 @@ impl App {
         self.input.render(
             frame,
             input,
+            &PALETTE,
             !self.overlay.is_active() && !self.window_is_open(),
         );
         self.menu.render(frame, menu_row, INSET);
         self.render_bottom(frame, bottom, now, framed);
         self.overlay.render(frame, frame.area());
         if let Some(open) = self.picker.as_ref().filter(|_| !self.overlay.is_active()) {
-            open.render(frame, frame.area());
+            open.render(frame, frame.area(), &PALETTE);
         }
         if !self.overlay.is_active() {
             if let Some(open) = &self.palette {
