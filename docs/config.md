@@ -240,6 +240,7 @@ A different argument or a changed result starts the count again, so a poll whose
 | `cache_hint_tokens` | integer | `50000` | The smallest context, in tokens, that gets the hint `cache likely expired: the next message resends about N tokens`. The size is what the last model call held, the same number the context meter uses. |
 | `mouse` | boolean | `true` | Take mouse reports from the terminal. The wheel then scrolls the transcript, and a drag selects text and copies it. With `false` the terminal does its own selecting, and the keys scroll the transcript. |
 | `theme` | string | `"default"` | The colors to start with: `default`, `spectrum`, `safe`, `dark`, `light`, `contrast` or `mono`. `CODA_THEME` wins over it, and a nonempty `NO_COLOR` selects `mono`. `/theme` changes the colors while Coda runs. |
+| `tmux` | boolean | `true` | Inside tmux, ask it for keys such as Shift+Enter, and say once how to turn them on when they are off. `/tmux` sets them up, in the running tmux server and in your tmux config. With `false` Coda leaves tmux alone. |
 
 ### Context meter
 

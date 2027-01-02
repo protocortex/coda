@@ -30,6 +30,8 @@ pub enum Command {
     Tui,
     /// Write a starter config.toml; an existing one is never overwritten.
     Init,
+    /// Print the tmux settings that let Coda see keys such as Shift+Enter.
+    Tmux,
     /// Show the running daemon's state.
     Status,
     /// Check that a daemon answers.

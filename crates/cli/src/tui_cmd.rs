@@ -11,6 +11,7 @@ use coda_config::timing::Timing;
 use coda_tui::cache_hint::CacheHint;
 use coda_tui::clipboard::Clipboard;
 use coda_tui::commands::UserCommands;
+use coda_tui::tmux::{self, Tmux};
 use coda_tui::{Startup, TuiError};
 use tracing::{info, warn};
 
@@ -58,6 +59,7 @@ pub async fn open(ctx: &Context, io: &mut Io<'_>, force: bool) -> Result<(), Cli
         },
         mouse: config.tui.mouse,
         theme: Some(config.tui.theme.as_str()),
+        tmux: config.tui.tmux.then(|| tmux_around(ctx)).flatten(),
         clipboard: Clipboard::detect(|name| std::env::var(name).ok(), cfg!(target_os = "macos")),
     };
     info!(?startup, "opening the terminal UI");
@@ -70,6 +72,20 @@ pub async fn open(ctx: &Context, io: &mut Io<'_>, force: bool) -> Result<(), Cli
         .with_abilities(config.defaults.capabilities);
     let socket = ctx.dirs.socket_path();
     (ctx.launch_tui)(&socket, ctx.timing, startup, commands).await?;
+    Ok(())
+}
+
+fn tmux_around(ctx: &Context) -> Option<Tmux> {
+    let variable = |name: &str| std::env::var_os(name);
+    Tmux::detect(variable, ctx.dirs.base(), &ctx.dirs.data_dir())
+}
+
+/// `coda tmux`: prints the settings Coda needs in tmux.
+///
+/// # Errors
+/// Returns the error of writing to the output.
+pub fn print_tmux_config(io: &mut Io<'_>) -> Result<(), CliError> {
+    write!(io.out, "{}", tmux::CONFIG)?;
     Ok(())
 }
 

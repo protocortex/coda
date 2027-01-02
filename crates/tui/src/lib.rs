@@ -28,6 +28,8 @@ mod shortcuts;
 pub mod status;
 pub mod terminal;
 mod theme;
+pub mod tmux;
+mod tmux_setup;
 pub mod todos;
 pub mod work;
 
@@ -56,6 +58,7 @@ use sessions::{LinkCommand, LinkConfig, run_link};
 use terminal::{
     AnsiMode, FrameWriter, SystemRawMode, TerminalGuard, install_panic_hook, restore_stdout,
 };
+use tmux::Tmux;
 
 const KEY_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// How long quitting waits for the link to close the session it created.
@@ -156,6 +159,7 @@ where
             app.handle_event(event);
         }
         notify(app, out)?;
+        request(app, out)?;
         draw(terminal, app)?;
         match keys.next_input()? {
             Some(UserInput::Key(key)) => app.handle_key(key),
@@ -187,6 +191,15 @@ fn notify(app: &mut App, out: &mut impl Write) -> Result<(), TuiError> {
     Ok(())
 }
 
+/// Writes what the app asks of the terminal, if anything.
+fn request(app: &mut App, out: &mut impl Write) -> Result<(), TuiError> {
+    if let Some(sequence) = app.take_request() {
+        out.write_all(sequence.as_bytes())?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
 fn draw<B: Backend>(terminal: &mut Terminal<B>, app: &App) -> Result<(), TuiError>
 where
     B::Error: std::error::Error + Send + Sync + 'static,
@@ -198,7 +211,7 @@ where
 }
 
 /// What the UI is told about the user's config when it starts.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
     /// No provider is enabled, so the transcript starts with the setup guidance.
     pub needs_setup: bool,
@@ -216,6 +229,8 @@ pub struct Startup {
     pub theme: Option<&'static str>,
     /// How selected text reaches the clipboard.
     pub clipboard: Clipboard,
+    /// The tmux around the UI, unless there is none or the config says to leave it.
+    pub tmux: Option<Tmux>,
 }
 
 /// Shows the connection state and runs until the user quits or `shutdown`
@@ -258,6 +273,9 @@ where
     app.set_notify(startup.notify);
     app.set_cache_hint(startup.cache_hint);
     app.set_clipboard(startup.clipboard);
+    if let Some(tmux) = startup.tmux {
+        app.set_tmux(tmux);
+    }
     if startup.needs_setup {
         app.show_setup_guidance();
     }
@@ -346,10 +364,13 @@ pub async fn run(
 ) -> Result<(), TuiError> {
     let shutdown = termination()?;
     let logs = LogBuffer::default();
-    let mode = AnsiMode::new(io::stdout(), SystemRawMode).with_mouse(startup.mouse);
+    let in_tmux = startup.tmux.is_some();
+    let mode = AnsiMode::new(io::stdout(), SystemRawMode)
+        .with_mouse(startup.mouse)
+        .with_tmux(in_tmux);
     let key_flags = mode.key_flags();
     let guard = TerminalGuard::new(mode)?;
-    install_panic_hook(move || restore_stdout(&key_flags));
+    install_panic_hook(move || restore_stdout(&key_flags, in_tmux));
     let terminal = Terminal::new(CrosstermBackend::new(FrameWriter::new(io::stdout())))?;
     let session = run_session(
         terminal,

@@ -18,6 +18,8 @@ use crossterm::terminal::{
 };
 use tracing::warn;
 
+use crate::tmux::DISABLE_KEYS;
+
 /// Switches a terminal into and out of full screen UI mode.
 pub trait TerminalMode {
     /// # Errors
@@ -75,9 +77,11 @@ impl<M: TerminalMode> Drop for TerminalGuard<M> {
 }
 
 /// Restores the real terminal through stdout, for the panic hook.
-pub fn restore_stdout(key_flags: &Arc<AtomicBool>) {
+pub fn restore_stdout(key_flags: &Arc<AtomicBool>, tmux: bool) {
     // A panic is already under way, so a failure here has nowhere to go.
-    let _ = AnsiMode::with_key_flags(io::stdout(), SystemRawMode, Arc::clone(key_flags)).leave();
+    let _ = AnsiMode::with_key_flags(io::stdout(), SystemRawMode, Arc::clone(key_flags))
+        .with_tmux(tmux)
+        .leave();
 }
 
 /// Takes button, drag and wheel reports in the form that has no column limit.
@@ -162,6 +166,7 @@ pub struct AnsiMode<W: Write, R: RawMode> {
     /// stack, so it goes out once per push, from whichever restore comes first.
     key_flags: Arc<AtomicBool>,
     mouse: bool,
+    tmux: bool,
 }
 
 impl<W: Write, R: RawMode> AnsiMode<W, R> {
@@ -177,6 +182,7 @@ impl<W: Write, R: RawMode> AnsiMode<W, R> {
             raw,
             key_flags,
             mouse: false,
+            tmux: false,
         }
     }
 
@@ -184,6 +190,13 @@ impl<W: Write, R: RawMode> AnsiMode<W, R> {
     #[must_use]
     pub fn with_mouse(mut self, mouse: bool) -> Self {
         self.mouse = mouse;
+        self
+    }
+
+    /// Stops on the way out the extra keys that the UI may have asked tmux for.
+    #[must_use]
+    pub fn with_tmux(mut self, tmux: bool) -> Self {
+        self.tmux = tmux;
         self
     }
 
@@ -221,6 +234,11 @@ impl<W: Write, R: RawMode> TerminalMode for AnsiMode<W, R> {
         } else {
             Ok(())
         };
+        let tmux_keys = if self.tmux {
+            execute!(self.out, Print(DISABLE_KEYS))
+        } else {
+            Ok(())
+        };
         let screen = execute!(
             self.out,
             Print(DISABLE_MOUSE),
@@ -230,7 +248,7 @@ impl<W: Write, R: RawMode> TerminalMode for AnsiMode<W, R> {
             LeaveAlternateScreen
         );
         let raw = self.raw.disable();
-        keys.and(screen).and(raw)
+        keys.and(tmux_keys).and(screen).and(raw)
     }
 }
 
@@ -398,6 +416,23 @@ mod tests {
         assert!(entered.contains(ENABLE_FOCUS), "{entered:?}");
         assert!(!entered.contains(DISABLE_FOCUS), "{entered:?}");
         assert_eq!(written.matches(DISABLE_FOCUS).count(), 1, "{written:?}");
+    }
+
+    #[test]
+    fn leaving_stops_the_extra_keys_only_in_tmux() {
+        // Arrange
+        let (outside, inside) = (Recording::default(), Recording::default());
+        let mode = |log: &Recording| {
+            AnsiMode::new(RecordingWriter(log.clone()), RecordingRaw(log.clone()))
+        };
+
+        // Act
+        drop(TerminalGuard::new(mode(&outside)).unwrap());
+        drop(TerminalGuard::new(mode(&inside).with_tmux(true)).unwrap());
+
+        // Assert
+        assert!(!joined(&outside).contains(DISABLE_KEYS));
+        assert!(joined(&inside).contains(DISABLE_KEYS));
     }
 
     #[test]

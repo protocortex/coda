@@ -42,7 +42,7 @@ const fn with_keys(command: BuiltIn, action: Action) -> BuiltIn {
     }
 }
 
-const COMMANDS: [BuiltIn; 16] = [
+const COMMANDS: [BuiltIn; 17] = [
     built_in("new", "", "Start a new session with an empty context"),
     with_keys(
         built_in("sessions", "", "Go back to an earlier session"),
@@ -67,6 +67,7 @@ const COMMANDS: [BuiltIn; 16] = [
     built_in("implement", "", "Carry out the plan"),
     built_in("limits", "", "Show the tokens used and the plan limits"),
     built_in("theme", "[name]", "Change the colors"),
+    built_in("tmux", "", "Let tmux pass keys such as Shift+Enter on"),
     built_in("resume", "<id>", "Open a session by its id"),
     built_in(
         "resume-at-reset",
@@ -133,6 +134,8 @@ pub enum Command {
     Diff,
     /// Show the tokens used and the plan limits the provider last reported.
     Limits,
+    /// Offer the settings Coda needs in tmux.
+    Tmux,
     /// Show the next color theme, or the named one.
     Theme(Option<String>),
     /// Turn on or off continuing the session when the plan window that stopped it resets.
@@ -259,6 +262,7 @@ pub fn parse(line: &str) -> Result<Option<Command>, CommandError> {
         }
         "diff" => Command::Diff,
         "limits" => Command::Limits,
+        "tmux" => Command::Tmux,
         "theme" => Command::Theme(words.next().map(str::to_owned)),
         "resume-at-reset" => match words.next() {
             None | Some("on") => Command::ResumeAtReset(true),
@@ -282,6 +286,7 @@ pub fn parse(line: &str) -> Result<Option<Command>, CommandError> {
             | Command::Implement
             | Command::Diff
             | Command::Limits
+            | Command::Tmux
             | Command::Theme(_)
             | Command::ResumeAtReset(_),
             Some(_),
@@ -972,6 +977,7 @@ mod tests {
             ("/implement", Ok(Some(Command::Implement))),
             ("/diff", Ok(Some(Command::Diff))),
             ("/limits", Ok(Some(Command::Limits))),
+            ("/tmux", Ok(Some(Command::Tmux))),
             ("/plan add a cache", Err(CommandError::PlanUsage)),
             (
                 "/implement now",
