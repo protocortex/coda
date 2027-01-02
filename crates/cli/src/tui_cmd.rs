@@ -9,10 +9,9 @@ use std::time::Duration;
 
 use coda_config::timing::Timing;
 use coda_tui::cache_hint::CacheHint;
-use coda_tui::clipboard::Clipboard;
 use coda_tui::commands::UserCommands;
 use coda_tui::tmux::{self, Tmux};
-use coda_tui::{Startup, TuiError};
+use coda_tui::{Clipboard, Startup, TuiError};
 use tracing::{info, warn};
 
 use crate::agents::catalog_at;

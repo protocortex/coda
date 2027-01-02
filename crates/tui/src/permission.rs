@@ -6,7 +6,9 @@ use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use aekit::text::{break_rows, mark_unprintable};
 use aekit::tui::widgets::Window;
+use aekit::type_ahead::TypeAhead;
 use coda_protocol::types::{PermissionDecision, RequestId, SessionId};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::Frame;
@@ -15,7 +17,7 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde_json::Value;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::theme::{self, PALETTE};
 
@@ -54,40 +56,13 @@ const WARNING_QUESTION: &str =
 const WARNING: &str = "WARNING: the command is not fully shown, so it can only be denied";
 /// Characters of model supplied text kept; a longer text is cut and can only be denied.
 const MAX_SHOWN_CHARS: usize = 4000;
-const REPLACEMENT: char = '\u{FFFD}';
 const CONTENT_WIDTH: u16 = 62;
-/// Keys arriving this soon after a prompt appears, or after another key, are
-/// treated as type-ahead and never answer it.
-const GRACE: Duration = Duration::from_millis(600);
-
-/// Non-ASCII punctuation and symbols that are safe to draw.
-const SAFE_RANGES: [(char, char); 5] = [
-    ('\u{00A1}', '\u{00AC}'),
-    ('\u{00AE}', '\u{00BF}'),
-    ('\u{2010}', '\u{2027}'),
-    ('\u{2030}', '\u{205E}'),
-    ('\u{2190}', '\u{27BF}'),
-];
-
-/// Only printable text is drawn. Everything else, including control, format,
-/// bidi, zero width and tag characters, becomes a visible replacement.
-fn is_printable(c: char) -> bool {
-    c.is_ascii_graphic()
-        || c == ' '
-        || (!c.is_ascii()
-            && (c.is_alphanumeric() || SAFE_RANGES.iter().any(|(a, b)| (*a..=*b).contains(&c))))
-}
 
 /// Makes model supplied text safe to draw. Returns the text and whether it was
 /// cut for length.
 #[must_use]
 pub fn sanitize(text: &str) -> (String, bool) {
-    let shown = text
-        .chars()
-        .take(MAX_SHOWN_CHARS)
-        .map(|c| if is_printable(c) { c } else { REPLACEMENT })
-        .collect();
-    (shown, text.chars().nth(MAX_SHOWN_CHARS).is_some())
+    mark_unprintable(text, MAX_SHOWN_CHARS)
 }
 
 /// [`sanitize`] for text that must stay on one line, such as the words a hook
@@ -178,9 +153,7 @@ pub struct PermissionAnswer {
 #[derive(Debug)]
 pub struct Overlay {
     queue: VecDeque<PermissionPrompt>,
-    grace: Duration,
-    /// Keys before this instant are type-ahead and are ignored.
-    armed_at: Instant,
+    type_ahead: TypeAhead,
     confirming_always: bool,
     /// Whether the prompt shows why it appeared.
     explaining: bool,
@@ -192,7 +165,7 @@ pub struct Overlay {
 
 impl Default for Overlay {
     fn default() -> Self {
-        Self::with_grace(GRACE)
+        Self::with_grace(TypeAhead::GRACE)
     }
 }
 
@@ -200,8 +173,7 @@ impl Overlay {
     pub(crate) fn with_grace(grace: Duration) -> Self {
         Self {
             queue: VecDeque::new(),
-            grace,
-            armed_at: Instant::now(),
+            type_ahead: TypeAhead::new(grace, Instant::now()),
             confirming_always: false,
             explaining: false,
             gone: HashSet::new(),
@@ -269,7 +241,7 @@ impl Overlay {
     }
 
     fn disarm(&mut self, now: Instant) {
-        self.armed_at = now + self.grace;
+        self.type_ahead.reset(now);
         self.confirming_always = false;
         self.explaining = false;
         self.complete.set(false);
@@ -290,8 +262,7 @@ impl Overlay {
         if key.kind != KeyEventKind::Press || self.queue.is_empty() {
             return None;
         }
-        if now < self.armed_at {
-            self.armed_at = now + self.grace;
+        if !self.type_ahead.accepts(now) {
             return None;
         }
         if self.front_is_gone() {
@@ -342,7 +313,7 @@ impl Overlay {
         let run_only = self.queue.front().is_some_and(|p| p.agent.is_some());
         let question = self.queue.front().filter(|p| !p.options.is_empty());
         let mut lines = if self.front_is_gone() {
-            let mut gone = wrap(BACKEND_GONE, width);
+            let mut gone = break_rows(BACKEND_GONE, width);
             gone.push(HELP_DISMISS.to_owned());
             gone
         } else if let Some(prompt) = question {
@@ -352,9 +323,9 @@ impl Overlay {
                     .iter()
                     .enumerate()
                     .map(|(at, option)| format!("[{}] {option}", at + 1));
-                numbered.flat_map(|line| wrap(&line, width)).collect()
+                numbered.flat_map(|line| break_rows(&line, width)).collect()
             } else {
-                wrap(WARNING_QUESTION, width)
+                break_rows(WARNING_QUESTION, width)
             };
             lines.push(HELP_DECLINE.to_owned());
             lines
@@ -365,9 +336,12 @@ impl Overlay {
                 (false, true) => &[HELP_ONCE, HELP_ALWAYS_RUN, HELP_DENY],
                 (false, false) => &[HELP_ONCE, HELP_ALWAYS, HELP_DENY],
             };
-            choices.iter().flat_map(|line| wrap(line, width)).collect()
+            choices
+                .iter()
+                .flat_map(|line| break_rows(line, width))
+                .collect()
         } else {
-            let mut warning = wrap(WARNING, width);
+            let mut warning = break_rows(WARNING, width);
             warning.push(HELP_DENY.to_owned());
             warning
         };
@@ -389,17 +363,17 @@ impl Overlay {
         let mut body = Vec::new();
         let mut spacer = None;
         if let Some(agent) = &prompt.agent {
-            body.extend(wrap(&format!("{AGENT_LABEL}{agent}"), inner));
+            body.extend(break_rows(&format!("{AGENT_LABEL}{agent}"), inner));
         }
         if prompt.options.is_empty() {
             body.push(format!("{} wants to run in", prompt.tool));
-            body.extend(wrap(&prompt.repo_path, inner));
+            body.extend(break_rows(&prompt.repo_path, inner));
             spacer = Some(body.len());
             body.push(String::new());
         } else {
             body.push(ASK_LABEL.to_owned());
         }
-        body.extend(wrap(&prompt.command, inner));
+        body.extend(break_rows(&prompt.command, inner));
         // The help and pending count keep their rows; the body gets the rest.
         // Only the command decides whether it is shown whole. The reason and the
         // explanation are context, and they are the first rows to be cut.
@@ -425,12 +399,12 @@ impl Overlay {
             } else {
                 EXPLAIN_QUESTION
             };
-            body.extend(wrap(why, inner));
+            body.extend(break_rows(why, inner));
             if prompt.agent.is_some() {
-                body.extend(wrap(EXPLAIN_RUN_ONLY, inner));
+                body.extend(break_rows(EXPLAIN_RUN_ONLY, inner));
             }
             if prompt.truncated {
-                body.extend(wrap(EXPLAIN_CUT, inner));
+                body.extend(break_rows(EXPLAIN_CUT, inner));
             }
         }
         body.truncate(rows.saturating_sub(footer.len()));
@@ -479,35 +453,16 @@ fn answer_line(text: String) -> Line<'static> {
     }
 }
 
-/// [`wrap`] for `text` behind a `label`: the first line starts with it and the
-/// rest are indented to line up under the text.
+/// [`break_rows`] for `text` behind a `label`: the first line starts with it and
+/// the rest are indented to line up under the text.
 fn wrap_labeled(label: &str, text: &str, width: usize) -> Vec<String> {
     let indent = " ".repeat(label.chars().count());
     let room = width.saturating_sub(indent.len()).max(1);
-    wrap(text, room)
+    break_rows(text, room)
         .into_iter()
         .enumerate()
         .map(|(i, line)| format!("{}{line}", if i == 0 { label } else { &indent }))
         .collect()
-}
-
-/// Splits `text` into lines of at most `width` columns, breaking mid word so
-/// no character is ever hidden.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let columns = c.width().unwrap_or(0);
-        if used + columns > width && !line.is_empty() {
-            lines.push(std::mem::take(&mut line));
-            used = 0;
-        }
-        line.push(c);
-        used += columns;
-    }
-    lines.push(line);
-    lines
 }
 
 #[cfg(test)]
@@ -567,7 +522,7 @@ mod tests {
             overlay.push(p.clone(), start);
         }
         draw(&overlay, 80, 24);
-        (overlay, start + GRACE)
+        (overlay, start + TypeAhead::GRACE)
     }
 
     fn press_all(overlay: &mut Overlay, keys: &[KeyCode], at: Instant) -> Vec<PermissionAnswer> {
@@ -631,14 +586,16 @@ mod tests {
         // Act
         let early = overlay.handle_key(press(KeyCode::Char('y')), just_early);
         let extended = overlay.handle_key(press(KeyCode::Char('y')), ready);
-        let repeat =
-            overlay.handle_key(key(KeyCode::Char('y'), KeyEventKind::Repeat), ready + GRACE);
+        let repeat = overlay.handle_key(
+            key(KeyCode::Char('y'), KeyEventKind::Repeat),
+            ready + TypeAhead::GRACE,
+        );
         let release = overlay.handle_key(
             key(KeyCode::Char('y'), KeyEventKind::Release),
-            ready + GRACE,
+            ready + TypeAhead::GRACE,
         );
-        let first = overlay.handle_key(press(KeyCode::Char('y')), ready + GRACE);
-        let queued_next = overlay.handle_key(press(KeyCode::Char('n')), ready + GRACE);
+        let first = overlay.handle_key(press(KeyCode::Char('y')), ready + TypeAhead::GRACE);
+        let queued_next = overlay.handle_key(press(KeyCode::Char('n')), ready + TypeAhead::GRACE);
 
         // Assert
         assert_eq!((early, extended, repeat, release), (None, None, None, None));
@@ -702,7 +659,7 @@ mod tests {
         let (mut overlay, ready) = armed(&[prompt("r-1", "ls")]);
         overlay.backend_gone();
         overlay.push(prompt("r-2", "pwd"), ready);
-        press_all(&mut overlay, &[KeyCode::Esc], ready + GRACE);
+        press_all(&mut overlay, &[KeyCode::Esc], ready + TypeAhead::GRACE);
 
         // Act
         let drawn = draw(&overlay, 80, 24);
@@ -741,7 +698,7 @@ mod tests {
             shown,
             format!(
                 "ls é→ {}",
-                REPLACEMENT.to_string().repeat(hidden.chars().count())
+                '\u{FFFD}'.to_string().repeat(hidden.chars().count())
             )
         );
         assert!(!cut);

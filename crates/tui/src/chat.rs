@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::shortcuts::ctrl;
 use crate::theme::{self, PALETTE};
 use aekit::highlight::Kind;
+use aekit::selection::{self, Point, Selection};
 use aekit::theme::Ink;
 use aekit::tui::markdown;
 use coda_protocol::events::{AccountBilling, Event, ToolCallStatus};
@@ -24,7 +25,6 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::errors::{ErrorText, provider_error, summarize, usage_limit_text};
 use crate::permission::sanitize_line;
-use crate::selection::{self, Point, Selection};
 
 type Rows = Arc<[Line<'static>]>;
 

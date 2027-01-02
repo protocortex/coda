@@ -4,13 +4,16 @@ version = 4
 
 [[package]]
 name = "aekit"
-version = "0.3.0"
-source = "git+https://github.com/AmplifiedEngineer/aekit?rev=3b8c61362683ac719f4d11f9948818d615e1ea07#3b8c61362683ac719f4d11f9948818d615e1ea07"
+version = "0.5.0"
+source = "git+https://github.com/AmplifiedEngineer/aekit?rev=6255fb5c1519a6ba3c05951fba86148b09d64d13#6255fb5c1519a6ba3c05951fba86148b09d64d13"
 dependencies = [
+ "base64",
  "pulldown-cmark",
  "ratatui",
  "ratatui-core",
  "ratatui-widgets",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]
@@ -542,7 +545,6 @@ name = "coda-tui"
 version = "0.1.0"
 dependencies = [
  "aekit",
- "base64",
  "coda-abilities",
  "coda-agents",
  "coda-client",
